@@ -1,7 +1,0 @@
-/target
-/cef-cache
-/dist
-/installer/target
-*.log
-*.pdb
-*.exe
