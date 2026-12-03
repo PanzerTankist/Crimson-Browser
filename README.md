@@ -5,7 +5,7 @@
 
 **A fast, private, native browser written in Rust — powered by real Chromium 158, with zero WebView2.**
 
-[![Download](https://img.shields.io/badge/Download-CrimsonBrowserSetup.exe-e11d48?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/PanzerTankist/Crimson-Browser/releases/download/v1.0.0/CrimsonBrowserSetup.exe)
+[![Download](https://img.shields.io/badge/Download-CrimsonBrowserSetup.exe-e11d48?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/PanzerTankist/Crimson-Browser/releases/download/v2.0.0/CrimsonBrowserSetup.exe)
 [![Release](https://img.shields.io/github/v/release/PanzerTankist/Crimson-Browser?style=for-the-badge&color=be123c)](https://github.com/PanzerTankist/Crimson-Browser/releases)
 ![Rust](https://img.shields.io/badge/Rust-2021-f43f5e?style=for-the-badge&logo=rust&logoColor=white)
 ![Chromium](https://img.shields.io/badge/Chromium-158-fb7185?style=for-the-badge&logo=googlechrome&logoColor=white)
