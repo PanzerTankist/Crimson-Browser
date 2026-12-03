@@ -183,7 +183,8 @@ fn push_chromium_profile(
 ) {
     let has_bookmarks = profile_dir.join("Bookmarks").exists();
     let has_history = profile_dir.join("History").exists();
-    let has_passwords = profile_dir.join("Login Data").exists();
+    let has_passwords = profile_dir.join("Login Data").exists()
+        || profile_dir.join("Login Data For Account").exists();
     let has_cookies = profile_dir.join("Network\\Cookies").exists() || profile_dir.join("Cookies").exists();
     let has_extensions = profile_dir.join("Extensions").is_dir();
 
@@ -191,12 +192,22 @@ fn push_chromium_profile(
         return;
     }
 
+    let display_name = read_chromium_profile_display_name(user_data_dir, profile_name)
+        .map(|friendly| {
+            if friendly.eq_ignore_ascii_case(profile_name) {
+                profile_name.to_string()
+            } else {
+                format!("{friendly} ({profile_name})")
+            }
+        })
+        .unwrap_or_else(|| profile_name.to_string());
+
     out.push(DetectedProfile {
         id: format!("{kind}::{profile_name}"),
         browser: label.to_string(),
         browser_kind: kind.to_string(),
         engine: "chromium".to_string(),
-        profile_name: profile_name.to_string(),
+        profile_name: display_name,
         profile_dir: profile_dir.to_string_lossy().into_owned(),
         user_data_dir: user_data_dir.to_string_lossy().into_owned(),
         has_bookmarks,
@@ -205,6 +216,23 @@ fn push_chromium_profile(
         has_cookies,
         has_extensions,
     });
+}
+
+fn read_chromium_profile_display_name(user_data_dir: &Path, dir_name: &str) -> Option<String> {
+    let raw = std::fs::read_to_string(user_data_dir.join("Local State")).ok()?;
+    let json: serde_json::Value = serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok()?;
+    let name = json
+        .get("profile")?
+        .get("info_cache")?
+        .get(dir_name)?
+        .get("name")?
+        .as_str()?
+        .trim();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
+    }
 }
 
 /// Runs a full import from the selected detected browser profile into Crimson Browser.
@@ -448,56 +476,66 @@ fn import_chromium_passwords(
     store: &Arc<BrowserStore>,
     report: &mut ImportReport,
 ) {
-    let src = profile_dir.join("Login Data");
-    let Some(tmp) = copy_sqlite_to_temp(&src) else {
-        if src.exists() {
-            report.warnings.push(format!(
-                "Could not read Login Data from {browser_label} (file may be locked)."
-            ));
+    let db_names = ["Login Data", "Login Data For Account"];
+    for db_name in db_names {
+        let src = profile_dir.join(db_name);
+        if !src.exists() {
+            continue;
         }
-        return;
-    };
+        let Some(tmp) = copy_sqlite_to_temp(&src) else {
+            report.warnings.push(format!(
+                "Could not read {db_name} from {browser_label} (file may be locked)."
+            ));
+            continue;
+        };
 
-    if let Ok(conn) = Connection::open_with_flags(&tmp.db_path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
-        if let Ok(mut stmt) = conn.prepare(
-            "SELECT origin_url, action_url, username_value, password_value FROM logins",
-        ) {
-            let rows = stmt.query_map([], |row| {
-                let origin: String = row.get(0).unwrap_or_default();
-                let action: String = row.get(1).unwrap_or_default();
-                let username: String = row.get(2).unwrap_or_default();
-                let pw_blob: Vec<u8> = row.get(3).unwrap_or_default();
-                Ok((origin, action, username, pw_blob))
-            });
-            if let Ok(iter) = rows {
-                for (origin, action, username, pw_blob) in iter.flatten() {
-                    let target_url = if !origin.is_empty() { origin } else { action };
-                    if target_url.is_empty() || pw_blob.is_empty() {
-                        continue;
-                    }
-                    match decrypt_chromium_secret(&pw_blob, master_key) {
-                        DecryptResult::Plain(bytes) => {
-                            if let Ok(pw_str) = String::from_utf8(bytes) {
-                                if !pw_str.is_empty()
-                                    && store
-                                        .passwords
-                                        .upsert(target_url, username, pw_str, browser_label.to_string())
-                                        .is_some()
-                                {
-                                    report.passwords_imported += 1;
+        if let Ok(conn) = Connection::open_with_flags(&tmp.db_path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT origin_url, action_url, username_value, password_value FROM logins",
+            ) {
+                let rows = stmt.query_map([], |row| {
+                    let origin: String = row.get(0).unwrap_or_default();
+                    let action: String = row.get(1).unwrap_or_default();
+                    let username: String = row.get(2).unwrap_or_default();
+                    let pw_blob: Vec<u8> = row.get(3).unwrap_or_default();
+                    Ok((origin, action, username, pw_blob))
+                });
+                if let Ok(iter) = rows {
+                    for (origin, action, username, pw_blob) in iter.flatten() {
+                        let target_url = if !origin.is_empty() { origin } else { action };
+                        if target_url.is_empty() || pw_blob.is_empty() {
+                            continue;
+                        }
+                        match decrypt_chromium_secret(&pw_blob, master_key) {
+                            DecryptResult::Plain(bytes) => {
+                                if let Ok(pw_str) = String::from_utf8(bytes) {
+                                    if !pw_str.is_empty()
+                                        && store
+                                            .passwords
+                                            .upsert(target_url, username, pw_str, browser_label.to_string())
+                                            .is_some()
+                                    {
+                                        report.passwords_imported += 1;
+                                    }
                                 }
                             }
+                            DecryptResult::AppBoundProtected => {
+                                report.passwords_skipped_protected += 1;
+                            }
+                            DecryptResult::Failed => {}
                         }
-                        DecryptResult::AppBoundProtected => {
-                            report.passwords_skipped_protected += 1;
-                        }
-                        DecryptResult::Failed => {}
                     }
                 }
             }
         }
+        tmp.cleanup();
     }
-    tmp.cleanup();
+    if report.passwords_skipped_protected > 0 {
+        report.warnings.push(format!(
+            "{} passwords in {browser_label} use Windows App-Bound Encryption (v20) and are restricted by Windows to {browser_label}.",
+            report.passwords_skipped_protected
+        ));
+    }
 }
 
 // ---------------------------------------------------------------------------

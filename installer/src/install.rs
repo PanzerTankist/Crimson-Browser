@@ -474,6 +474,11 @@ fn apply_initial_settings(lang: Lang, controls_style: WindowControlsStyle) {
                     "window_controls_style".to_string(),
                     serde_json::Value::String(controls_style.code().to_string()),
                 );
+                // Show Welcome + Import wizard once after installation
+                obj.insert(
+                    "onboarding_completed".to_string(),
+                    serde_json::Value::Bool(false),
+                );
                 if let Ok(text) = serde_json::to_string_pretty(&val) {
                     let _ = fs::write(&path, text);
                 }

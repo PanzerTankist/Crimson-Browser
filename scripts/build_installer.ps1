@@ -1,12 +1,13 @@
 param(
-    [switch]$SkipBrowserBuild
+    [switch]$SkipBrowserBuild,
+    [switch]$SkipStubBuild
 )
 
 $ErrorActionPreference = "Stop"
 
 $vcvars = "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
-if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue) -and (Test-Path $vcvars)) {
-    $envDump = cmd /c "`"$vcvars`" >nul 2>&1 && set"
+if ((-not $env:INCLUDE) -and (Test-Path $vcvars)) {
+    $envDump = & cmd.exe /d /s /c "call `"$vcvars`" >nul 2>&1 && set"
     foreach ($line in $envDump) {
         if ($line -match "^([^=]+)=(.*)$") {
             [System.Environment]::SetEnvironmentVariable($matches[1], $matches[2], "Process")
@@ -33,13 +34,15 @@ if (-not (Test-Path (Join-Path $releaseDir "crimson-browser.exe"))) {
 }
 
 # 2. Build native Rust installer stub (Release)
-Write-Host "[2/3] Building Crimson Setup native Rust UI..." -ForegroundColor Magenta
-Push-Location $installerDir
-try {
-    & cargo build --release
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-} finally {
-    Pop-Location
+if (-not $SkipStubBuild) {
+    Write-Host "[2/3] Building Crimson Setup native Rust UI..." -ForegroundColor Magenta
+    Push-Location $installerDir
+    try {
+        & cargo build --release
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    } finally {
+        Pop-Location
+    }
 }
 
 $stubExe = Join-Path $installerDir "target\release\crimson-setup-stub.exe"

@@ -146,10 +146,12 @@ pub fn resolve_omnibox_input(raw: &str, engine: &SearchEngine) -> String {
         return URL_NEWTAB.to_string();
     }
 
-    // Internal crimson:// or crimson-ext:// or about: or chrome: or file:// or data: URLs
+    // Internal crimson://, crimson-ext://, chrome://, chrome-extension://, or standard web URLs
     let lower = trimmed.to_lowercase();
     if lower.starts_with("crimson://")
         || lower.starts_with("crimson-ext://")
+        || lower.starts_with("chrome://")
+        || lower.starts_with("chrome-extension://")
         || lower.starts_with("http://")
         || lower.starts_with("https://")
         || lower.starts_with("file://")

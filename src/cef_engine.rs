@@ -125,7 +125,7 @@ wrap_app! {
     impl App {
         fn on_before_command_line_processing(
             &self,
-            _process_type: Option<&CefString>,
+            process_type: Option<&CefString>,
             command_line: Option<&mut CommandLine>,
         ) {
             if let Some(cmd) = command_line {
@@ -138,6 +138,21 @@ wrap_app! {
                     Some(&CefString::from("enable-features")),
                     Some(&CefString::from("OverlayScrollbar,FluentOverlayScrollbar")),
                 );
+
+                // Browser process only: load all enabled extensions natively into Chromium's real extension engine!
+                let is_browser_proc = process_type
+                    .map(|p| p.to_string().is_empty())
+                    .unwrap_or(true);
+                if is_browser_proc && !self.store.is_incognito {
+                    let ext_dirs = self.store.extensions.enabled_dirs_for_chromium();
+                    if !ext_dirs.is_empty() {
+                        let joined = ext_dirs.join(",");
+                        cmd.append_switch_with_value(
+                            Some(&CefString::from("load-extension")),
+                            Some(&CefString::from(joined.as_str())),
+                        );
+                    }
+                }
             }
         }
 
@@ -207,14 +222,17 @@ wrap_scheme_handler_factory! {
 
             let mut post_body = Vec::new();
             if let Some(post_data) = req.post_data() {
-                let mut elements: Vec<Option<PostDataElement>> = Vec::new();
-                post_data.elements(Some(&mut elements));
-                for elem in elements.into_iter().flatten() {
-                    let count = elem.bytes_count();
-                    if count > 0 && count < 4 * 1024 * 1024 {
-                        let mut buf = vec![0u8; count];
-                        let read = elem.bytes(count, buf.as_mut_ptr());
-                        post_body.extend_from_slice(&buf[..read]);
+                let elem_count = post_data.element_count();
+                if elem_count > 0 {
+                    let mut elements: Vec<Option<PostDataElement>> = vec![None; elem_count];
+                    post_data.elements(Some(&mut elements));
+                    for elem in elements.into_iter().flatten() {
+                        let count = elem.bytes_count();
+                        if count > 0 && count < 4 * 1024 * 1024 {
+                            let mut buf = vec![0u8; count];
+                            let read = elem.bytes(count, buf.as_mut_ptr());
+                            post_body.extend_from_slice(&buf[..read]);
+                        }
                     }
                 }
             }
@@ -650,6 +668,21 @@ wrap_load_handler! {
                         f.execute_java_script(
                             Some(&CefString::from(code.as_str())),
                             Some(&CefString::from(script_url.as_str())),
+                            0,
+                        );
+                    }
+
+                    // Chrome Web Store 1-click "Install in Crimson Browser" helper bar
+                    if is_main
+                        && !self.store.is_incognito
+                        && (url_str.contains("chromewebstore.google.com/")
+                            || url_str.contains("chrome.google.com/webstore/"))
+                    {
+                        let en = self.store.get_settings().is_english();
+                        let ws_js = build_webstore_install_bar_js(en);
+                        f.execute_java_script(
+                            Some(&CefString::from(ws_js.as_str())),
+                            Some(&CefString::from("crimson://webstore_bridge.js")),
                             0,
                         );
                     }
@@ -1417,7 +1450,12 @@ pub fn inject_cookies_into_cef(cookies: &[crate::importer::ImportedCookie]) {
         let mut cef_cookie = Cookie::default();
         cef_cookie.name = CefString::from(c.name.as_str());
         cef_cookie.value = CefString::from(c.value.as_str());
-        cef_cookie.domain = CefString::from(c.domain.as_str());
+        // Preserve host-only semantics (and __Host- cookies!) when domain does not start with '.'
+        if c.domain.starts_with('.') {
+            cef_cookie.domain = CefString::from(c.domain.as_str());
+        } else {
+            cef_cookie.domain = CefString::default();
+        }
         cef_cookie.path = CefString::from(c.path.as_str());
         cef_cookie.secure = if c.secure { 1 } else { 0 };
         cef_cookie.httponly = if c.httponly { 1 } else { 0 };
@@ -1438,6 +1476,67 @@ pub fn inject_cookies_into_cef(cookies: &[crate::importer::ImportedCookie]) {
         cm.set_cookie(Some(&CefString::from(c.url.as_str())), Some(&cef_cookie), None);
     }
     cm.flush_store(None);
+}
+
+/// Injects a sleek floating "Install in Crimson Browser" pill on Chrome Web Store extension pages.
+fn build_webstore_install_bar_js(en: bool) -> String {
+    let lbl_btn = if en { "Install in Crimson" } else { "Установить в Crimson" };
+    let lbl_busy = if en { "Downloading .crx..." } else { "Загрузка .crx..." };
+    let lbl_done = if en { "Installed! Restart Crimson" } else { "Установлено! Перезапустить" };
+    let lbl_err = if en { "Install failed" } else { "Ошибка установки" };
+    format!(
+        r#"(function(){{
+  if (window.__crimsonWsBridge) return;
+  window.__crimsonWsBridge = true;
+  function findExtId() {{
+    const m = location.pathname.match(/\/([a-p]{{32}})(?:\/|$)/);
+    return m ? m[1] : null;
+  }}
+  function syncBar() {{
+    const id = findExtId();
+    const old = document.getElementById('__crimson_ws_bar');
+    if (!id) {{ if (old) old.remove(); return; }}
+    if (old && old.dataset.extId === id) return;
+    if (old) old.remove();
+    const bar = document.createElement('div');
+    bar.id = '__crimson_ws_bar';
+    bar.dataset.extId = id;
+    bar.style.cssText = 'position:fixed;bottom:22px;right:24px;z-index:2147483647;background:linear-gradient(135deg,#1d0c16,#12070e);border:1px solid rgba(244,63,94,0.72);border-radius:16px;padding:12px 16px;box-shadow:0 18px 46px rgba(0,0,0,0.78),0 0 28px rgba(225,29,72,0.28);font:600 13.5px "Segoe UI",system-ui,sans-serif;color:#faf2f6;display:flex;align-items:center;gap:12px;';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = '🧩 {lbl_btn}';
+    btn.style.cssText = 'background:linear-gradient(135deg,#f43f5e,#be123c);color:#fff;border:none;border-radius:10px;padding:9px 16px;font:700 13.5px "Segoe UI",system-ui,sans-serif;cursor:pointer;box-shadow:0 6px 20px rgba(225,29,72,0.45);';
+    btn.onclick = async () => {{
+      if (btn.dataset.state === 'done') {{
+        fetch('crimson://api/restart').catch(() => {{}});
+        return;
+      }}
+      btn.disabled = true;
+      btn.textContent = '⏳ {lbl_busy}';
+      try {{
+        const r = await fetch('crimson://api/extensions/install_webstore?input=' + encodeURIComponent(id));
+        const d = await r.json();
+        if (d.ok) {{
+          btn.disabled = false;
+          btn.dataset.state = 'done';
+          btn.style.background = 'linear-gradient(135deg,#10b981,#059669)';
+          btn.textContent = '↻ {lbl_done}';
+        }} else {{
+          btn.disabled = false;
+          btn.textContent = '⚠ ' + (d.error || '{lbl_err}');
+        }}
+      }} catch (e) {{
+        btn.disabled = false;
+        btn.textContent = '⚠ {lbl_err}';
+      }}
+    }};
+    bar.appendChild(btn);
+    document.body.appendChild(bar);
+  }}
+  syncBar();
+  setInterval(syncBar, 1000);
+}})();"#
+    )
 }
 
 /// Generates a lightweight, origin-matched password autofill & save helper for login forms.
@@ -1544,7 +1643,6 @@ fn build_password_autofill_js(creds: &[crate::passwords::SavedPassword], en: boo
     bSave.onclick = () => {{
       fetch('crimson://api/passwords/save', {{
         method: 'POST',
-        headers: {{ 'Content-Type': 'application/json' }},
         body: JSON.stringify({{ url: location.href, username, password, source: 'Crimson Browser' }})
       }}).catch(() => {{}});
       bar.remove();

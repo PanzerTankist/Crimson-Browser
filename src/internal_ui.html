@@ -757,6 +757,27 @@ function render() {
    ========================================================================= */
 let WL_STEP = 0;
 let WL_DRAFT = null;
+let WL_BROWSERS = null;
+let WL_IMP_PROFILE = "";
+let WL_IMP_OPTS = { bookmarks: true, history: true, passwords: true, cookies: true, extensions: true };
+let WL_IMP_BUSY = false;
+let WL_IMP_REPORT = null;
+
+async function loadWelcomeBrowsers(root) {
+  if (WL_BROWSERS !== null) return;
+  WL_BROWSERS = [];
+  try {
+    const res = await fetch("crimson://api/import/detect");
+    const data = await res.json();
+    WL_BROWSERS = data.browsers || [];
+    if (!WL_IMP_PROFILE && WL_BROWSERS.length > 0) {
+      WL_IMP_PROFILE = WL_BROWSERS[0].id;
+    }
+  } catch (e) {
+    WL_BROWSERS = [];
+  }
+  if (PAGE === "welcome" && WL_STEP === 1) renderWelcome(root);
+}
 
 function renderWelcome(root) {
   if (!WL_DRAFT) {
@@ -770,9 +791,10 @@ function renderWelcome(root) {
       do_not_track: STATE.settings.do_not_track !== false,
       restore_session: !!STATE.settings.restore_session,
     };
+    loadWelcomeBrowsers(root);
   }
 
-  // Mount live canvas once so background stays silky across all 4 wizard steps
+  // Mount live canvas once so background stays silky across all 5 wizard steps
   if (!document.getElementById("bg-canvas")) {
     root.innerHTML = `
       <canvas id="bg-canvas"></canvas>
@@ -784,7 +806,7 @@ function renderWelcome(root) {
 
   const en = isEn();
   const card = document.getElementById("wl-card");
-  const dots = [0, 1, 2, 3]
+  const dots = [0, 1, 2, 3, 4]
     .map(i => `<span class="wl-dot ${i === WL_STEP ? "active" : i < WL_STEP ? "done" : ""}"></span>`)
     .join("");
 
@@ -795,8 +817,8 @@ function renderWelcome(root) {
         <img class="wl-logo" src="crimson://logo.png" alt="Crimson Browser">
         <h1 class="wl-title">${L("Добро пожаловать в Crimson Browser", "Welcome to Crimson Browser")}</h1>
         <p class="wl-sub">${L(
-          `Быстрый и современный браузер на Rust с нативным движком Chromium ${esc(STATE.stats.chromium_version)} без WebView2. Настройте всё под себя за 15 секунд.`,
-          `A fast, modern browser built in Rust with native Chromium ${esc(STATE.stats.chromium_version)} — zero WebView2. Personalize your experience in 15 seconds.`
+          `Быстрый и современный браузер на Rust с нативным движком Chromium ${esc(STATE.stats.chromium_version)} без WebView2. Настройте всё под себя и перенесите данные за пару кликов.`,
+          `A fast, modern browser built in Rust with native Chromium ${esc(STATE.stats.chromium_version)} — zero WebView2. Personalize and import your data in seconds.`
         )}</p>
         <div class="wl-lang-wrap">
           <div class="wl-lang-label">${L("Язык интерфейса / Language", "Interface Language / Язык")}</div>
@@ -812,11 +834,73 @@ function renderWelcome(root) {
         <div class="wl-feats">
           <div class="wl-feat"><strong>Chromium ${esc(STATE.stats.chromium_version)}</strong><span>${L("Полный GPU-движок", "Full GPU Engine")}</span></div>
           <div class="wl-feat"><strong>Crimson Shield</strong><span>${L("Блокировка рекламы", "Built-in Ad Blocker")}</span></div>
-          <div class="wl-feat"><strong>${L("60 FPS Дизайн", "60 FPS Design")}</strong><span>${L("Плавный интерфейс", "Fluid Native UI")}</span></div>
+          <div class="wl-feat"><strong>${L("Перенос данных", "1-Click Import")}</strong><span>${L("Закладки, пароли, cookies", "Bookmarks, logins, cookies")}</span></div>
         </div>
       </div>
     `;
   } else if (WL_STEP === 1) {
+    const browsers = WL_BROWSERS || [];
+    const sel = browsers.find(b => b.id === WL_IMP_PROFILE) || browsers[0] || null;
+    if (sel) WL_IMP_PROFILE = sel.id;
+    stepHtml = `
+      <div class="wl-step">
+        <h1 class="wl-title" style="font-size:23px">${L("Перенести данные из другого браузера?", "Import from Another Browser?")}</h1>
+        <p class="wl-sub" style="margin:0 0 14px; max-width:none;">${L(
+          "Заберите закладки, историю, пароли, cookies (входы) и расширения — вы всегда можете сделать это позже на странице crimson://import.",
+          "Bring your bookmarks, history, passwords, cookies (logins), and extensions — or skip and do it anytime at crimson://import."
+        )}</p>
+        ${browsers.length === 0 ? `
+          <div class="empty" style="padding:26px 16px">
+            ${L("Другие браузеры на этом ПК не обнаружены. Вы можете сразу перейти к следующему шагу.", "No other browser profiles detected on this PC. You can continue to the next step.")}
+          </div>
+        ` : `
+          <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px;max-height:158px;overflow-y:auto;padding-right:4px;margin-bottom:12px;">
+            ${browsers.map(b => {
+              const [col, sym] = browserBadgeStyle(b.browser_kind);
+              const isSel = sel && sel.id === b.id;
+              return `
+                <button type="button" class="wl-choice ${isSel ? "selected" : ""}" style="padding:10px 11px;" data-wl-prof="${esc(b.id)}">
+                  <div class="wl-swatch" style="width:32px;height:32px;background:${col};font-size:13px">${sym}</div>
+                  <div style="min-width:0;text-align:left">
+                    <strong style="font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block">${esc(b.browser)}</strong>
+                    <span style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block">${esc(b.profile_name)}</span>
+                  </div>
+                </button>
+              `;
+            }).join("")}
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:7px;margin-bottom:13px;">
+            <label class="chk-card" style="padding:7px 10px;font-size:12px;"><input type="checkbox" id="wl-i-bm" ${WL_IMP_OPTS.bookmarks && sel.has_bookmarks ? "checked" : ""} ${sel.has_bookmarks ? "" : "disabled"}><span>🔖 ${L("Закладки", "Bookmarks")}</span></label>
+            <label class="chk-card" style="padding:7px 10px;font-size:12px;"><input type="checkbox" id="wl-i-hist" ${WL_IMP_OPTS.history && sel.has_history ? "checked" : ""} ${sel.has_history ? "" : "disabled"}><span>🕘 ${L("История", "History")}</span></label>
+            <label class="chk-card" style="padding:7px 10px;font-size:12px;"><input type="checkbox" id="wl-i-pw" ${WL_IMP_OPTS.passwords && sel.has_passwords ? "checked" : ""} ${sel.has_passwords ? "" : "disabled"}><span>🔑 ${L("Пароли", "Passwords")}</span></label>
+            <label class="chk-card" style="padding:7px 10px;font-size:12px;"><input type="checkbox" id="wl-i-ck" ${WL_IMP_OPTS.cookies && sel.has_cookies ? "checked" : ""} ${sel.has_cookies ? "" : "disabled"}><span>🍪 Cookies</span></label>
+            <label class="chk-card" style="padding:7px 10px;font-size:12px;"><input type="checkbox" id="wl-i-ext" ${WL_IMP_OPTS.extensions && sel.has_extensions ? "checked" : ""} ${sel.has_extensions ? "" : "disabled"}><span>🧩 ${L("Расширения", "Extensions")}</span></label>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <span style="font-size:11.5px;color:var(--text-muted)">${L("Закройте исходный браузер для переноса всех cookies", "Close the source browser to import all cookies")}</span>
+            <button type="button" class="btn btn-primary btn-sm" id="wl-do-import" ${WL_IMP_BUSY ? "disabled" : ""}>
+              ${WL_IMP_BUSY ? L("⏳ Импортируем...", "⏳ Importing...") : L("⇄ Импортировать сейчас", "⇄ Import Now")}
+            </button>
+          </div>
+          ${WL_IMP_REPORT ? (WL_IMP_REPORT.ok ? `
+            <div style="margin-top:11px;padding:10px 13px;border-radius:11px;background:rgba(52,211,153,0.12);border:1px solid rgba(52,211,153,0.42);font-size:12.5px;color:#a7f3d0;">
+              ✓ <strong>${L("Перенесено:", "Imported:")}</strong>
+              ${WL_IMP_REPORT.bookmarks_imported} ${L("закл.", "bookmarks")} •
+              ${WL_IMP_REPORT.history_imported} ${L("истории", "history")} •
+              ${WL_IMP_REPORT.passwords_imported} ${L("парол.", "passwords")} •
+              ${WL_IMP_REPORT.cookies_imported} cookies •
+              ${WL_IMP_REPORT.extensions_imported} ${L("расш.", "extensions")}
+              ${(WL_IMP_REPORT.warnings || []).length > 0 ? `<div style="margin-top:4px;color:#fde68a;font-size:11.5px">⚠ ${esc(WL_IMP_REPORT.warnings[0])}</div>` : ""}
+            </div>
+          ` : `
+            <div style="margin-top:11px;padding:9px 12px;border-radius:11px;background:rgba(244,63,94,0.14);border:1px solid rgba(244,63,94,0.45);font-size:12px;color:#fda4af;">
+              ⚠ ${esc((WL_IMP_REPORT.warnings || [L("Ошибка импорта", "Import failed")])[0])}
+            </div>
+          `) : ""}
+        `}
+      </div>
+    `;
+  } else if (WL_STEP === 2) {
     const themes = [
       { id: "aurora", name: "Crimson Aurora", desc: L("Сияние над горами и звёзды", "Northern lights over obsidian peaks"), bg: "linear-gradient(135deg,#f43f5e,#3b0764)" },
       { id: "eclipse", name: "Crimson Eclipse", desc: L("Солнечное затмение и корона", "Solar eclipse with pulsing corona"), bg: "linear-gradient(135deg,#fb7185,#09040a)" },
@@ -848,7 +932,7 @@ function renderWelcome(root) {
         </div>
       </div>
     `;
-  } else if (WL_STEP === 2) {
+  } else if (WL_STEP === 3) {
     const engs = [
       { id: "google", name: "Google", desc: L("Самый популярный поиск", "Most popular web search"), badge: "G", bg: "linear-gradient(135deg,#4285f4,#1d4ed8)" },
       { id: "yandex", name: L("Яндекс", "Yandex"), desc: L("Отличный поиск на русском", "Fast search with rich local results"), badge: L("Я", "Y"), bg: "linear-gradient(135deg,#f43f5e,#b91c1c)" },
@@ -892,9 +976,9 @@ function renderWelcome(root) {
 
   const nextLabel = WL_STEP === 0
     ? L("Начать настройку  →", "Get Started  →")
-    : WL_STEP === 3
+    : WL_STEP === 4
       ? L("Запустить Crimson Browser  →", "Launch Crimson Browser  →")
-      : L("Далее  →", "Next  →");
+      : (WL_STEP === 1 && !WL_IMP_REPORT ? L("Пропустить импорт  →", "Skip Import  →") : L("Далее  →", "Next  →"));
 
   card.innerHTML = `
     <div class="wl-top">
@@ -905,7 +989,7 @@ function renderWelcome(root) {
     <div class="wl-footer">
       <div>${WL_STEP > 0
         ? `<button type="button" class="btn btn-ghost" id="wl-back">${L("← Назад", "← Back")}</button>`
-        : `<span style="font-size:12px;color:var(--text-muted)">${L("Шаг 1 из 4", "Step 1 of 4")}</span>`}</div>
+        : `<span style="font-size:12px;color:var(--text-muted)">${L("Шаг 1 из 5", "Step 1 of 5")}</span>`}</div>
       <button type="button" class="wl-btn-primary" id="wl-next">${nextLabel}</button>
     </div>
   `;
@@ -915,9 +999,51 @@ function renderWelcome(root) {
     document.getElementById("wl-back").onclick = () => { WL_STEP--; renderWelcome(root); };
   }
   document.getElementById("wl-next").onclick = () => {
-    if (WL_STEP < 3) { WL_STEP++; renderWelcome(root); }
+    if (WL_STEP < 4) { WL_STEP++; renderWelcome(root); }
     else { finishWelcome(true); }
   };
+
+  card.querySelectorAll("[data-wl-prof]").forEach(btn => {
+    btn.onclick = () => {
+      WL_IMP_PROFILE = btn.dataset.wlProf;
+      WL_IMP_REPORT = null;
+      renderWelcome(root);
+    };
+  });
+  const bindImpChk = (id, key) => {
+    const el = document.getElementById(id);
+    if (el) el.onchange = () => { WL_IMP_OPTS[key] = el.checked; };
+  };
+  bindImpChk("wl-i-bm", "bookmarks");
+  bindImpChk("wl-i-hist", "history");
+  bindImpChk("wl-i-pw", "passwords");
+  bindImpChk("wl-i-ck", "cookies");
+  bindImpChk("wl-i-ext", "extensions");
+
+  const doImpBtn = document.getElementById("wl-do-import");
+  if (doImpBtn && WL_IMP_PROFILE) {
+    doImpBtn.onclick = async () => {
+      WL_IMP_BUSY = true;
+      renderWelcome(root);
+      try {
+        const qs = new URLSearchParams({
+          profile_id: WL_IMP_PROFILE,
+          bookmarks: WL_IMP_OPTS.bookmarks ? "1" : "0",
+          history: WL_IMP_OPTS.history ? "1" : "0",
+          passwords: WL_IMP_OPTS.passwords ? "1" : "0",
+          cookies: WL_IMP_OPTS.cookies ? "1" : "0",
+          extensions: WL_IMP_OPTS.extensions ? "1" : "0",
+        });
+        const res = await fetch("crimson://api/import/run?" + qs.toString());
+        WL_IMP_REPORT = await res.json();
+        toast(WL_IMP_REPORT.ok ? L("Данные перенесены!", "Data imported!") : L("Ошибка импорта", "Import failed"));
+      } catch (e) {
+        WL_IMP_REPORT = { ok: false, warnings: [L("Ошибка при импорте данных", "Import failed")] };
+      }
+      WL_IMP_BUSY = false;
+      renderWelcome(root);
+    };
+  }
 
   card.querySelectorAll("[data-wl-lang]").forEach(btn => {
     btn.onclick = async () => {
@@ -996,7 +1122,6 @@ async function finishWelcome(applyDraft) {
 
   await fetch("crimson://api/settings/save", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
 
@@ -1888,7 +2013,6 @@ function renderSettings(app) {
     };
     await fetch("crimson://api/settings/save", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
     });
     toast(L("Настройки сохранены", "Settings saved"));
@@ -1909,15 +2033,27 @@ async function openTab(u) { await fetch("crimson://api/open_tab?url=" + encodeUR
    ========================================================================= */
 function renderExtensions(app) {
   const list = STATE.extensions || [];
+  const needRestart = !!STATE.extensions_needs_restart;
   app.innerHTML = `
     <div class="page-header">
       <h1>${L("Расширения Crimson Browser", "Crimson Browser Extensions")}</h1>
-      <div class="row-actions">
-        <button class="btn btn-primary" id="btn-ext-folder">📂 ${L("Загрузить папку", "Load Unpacked")}</button>
+      <div class="row-actions" style="flex-wrap:wrap">
+        <button class="btn btn-primary" onclick="openTab('https://chromewebstore.google.com/')">🌐 Chrome Web Store</button>
+        <button class="btn btn-ghost" id="btn-ext-folder">📂 ${L("Загрузить папку", "Load Unpacked")}</button>
         <button class="btn btn-ghost" id="btn-ext-archive">📦 ${L("Установить .crx / .zip", "Install .crx / .zip")}</button>
         <a class="btn btn-ghost" href="crimson://import">⇄ ${L("Импорт из Chrome/Edge", "Import from Chrome/Edge")}</a>
       </div>
     </div>
+
+    ${needRestart ? `
+      <section class="settings-group" style="border-color:rgba(244,63,94,0.65);background:linear-gradient(135deg,rgba(225,29,72,0.22),rgba(20,10,17,0.92));display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap">
+        <div>
+          <strong style="font-size:14.5px;color:#fff">⚡ ${L("Перезапустите Crimson для полной нативной активации расширений в Chromium", "Restart Crimson to activate extensions natively in Chromium")}</strong>
+          <div class="row-sub" style="margin-top:3px">${L("После перезапуска расширения работают напрямую в движке Chromium (Service Workers, popup, chrome.declarativeNetRequest, все API).", "After restart, extensions run natively inside Chromium's engine (Service Workers, popups, declarativeNetRequest, full APIs).")}</div>
+        </div>
+        <button class="btn btn-primary" onclick="restartCrimson()">↻ ${L("Перезапустить сейчас", "Restart Now")}</button>
+      </section>
+    ` : ""}
 
     <section class="settings-group">
       <h2>${L("Установить из Chrome Web Store", "Install from Chrome Web Store")}</h2>
@@ -1925,7 +2061,7 @@ function renderExtensions(app) {
         <input class="input input-grow" id="ext-ws-input" placeholder="${L("Вставьте ссылку Chrome Web Store или 32-символьный ID расширения...", "Paste Chrome Web Store URL or 32-character Extension ID...")}">
         <button class="btn btn-primary" type="submit" id="ext-ws-btn">${L("Скачать и установить", "Download & Install")}</button>
       </form>
-      <div class="row-sub">${L("Поддерживаются расширения Manifest V2 и V3 (content scripts, стили CSS, блокировка правил DNR, popup и options страницы, chrome.storage).", "Supports Manifest V2 & V3 extensions (content scripts, CSS injection, DNR blocking rules, popup & options pages, chrome.storage).")}</div>
+      <div class="row-sub">${L("Также вы можете открыть Chrome Web Store выше — на странице любого расширения появится кнопка «Установить в Crimson».", "You can also open Chrome Web Store above — an 'Install in Crimson' button appears automatically on every extension page.")}</div>
     </section>
 
     <div class="list">
@@ -1933,7 +2069,7 @@ function renderExtensions(app) {
         <div class="empty">
           <div style="font-size:32px;margin-bottom:8px">🧩</div>
           <div>${L("Установленных расширений пока нет.", "No extensions installed yet.")}</div>
-          <div style="margin-top:6px;font-size:12.5px">${L("Загрузите распакованную папку, выберите .crx/.zip файл, вставьте ссылку Chrome Web Store или перенесите расширения из другого браузера.", "Load an unpacked folder, pick a .crx/.zip archive, paste a Chrome Web Store link, or import extensions from another browser.")}</div>
+          <div style="margin-top:6px;font-size:12.5px">${L("Откройте Chrome Web Store, вставьте ссылку/ID, выберите .crx/.zip или распакованную папку, либо импортируйте из Chrome/Edge.", "Open Chrome Web Store, paste a URL/ID, pick a .crx/.zip or unpacked folder, or import from Chrome/Edge.")}</div>
         </div>
       ` : list.map(ext => `
         <div class="row-card" style="align-items:flex-start">
@@ -1945,12 +2081,13 @@ function renderExtensions(app) {
               <span class="row-title">${esc(ext.name)}</span>
               <span class="badge">v${esc(ext.version)}</span>
               <span class="badge badge-crimson">MV${ext.manifest_version}</span>
+              ${ext.native_loaded
+                ? `<span class="badge badge-ok">✓ ${L("Нативно в Chromium", "Native Chromium")}</span>`
+                : (ext.enabled ? `<span class="badge badge-warn">↻ ${L("Нужен перезапуск", "Restart to activate")}</span>` : `<span class="badge">${L("Отключено", "Disabled")}</span>`)}
               ${ext.source ? `<span class="badge">${esc(ext.source)}</span>` : ""}
-              ${ext.content_script_count > 0 ? `<span class="badge badge-ok">${ext.content_script_count} ${L("скрипт.", "scripts")}</span>` : ""}
-              ${ext.dnr_rule_count > 0 ? `<span class="badge badge-ok">${ext.dnr_rule_count} DNR</span>` : ""}
             </div>
             <div class="row-sub" style="white-space:normal;margin-top:5px">${esc(ext.description || L("Без описания", "No description"))}</div>
-            <div class="row-sub" style="margin-top:4px;opacity:.7">ID: ${esc(ext.id)}</div>
+            <div class="row-sub" style="margin-top:4px;opacity:.7">ID: ${esc(ext.chrome_id || ext.id)}</div>
           </div>
           <div class="row-actions" style="flex-wrap:wrap;justify-content:flex-end">
             ${ext.popup_url ? `<button class="btn btn-ghost btn-sm" onclick="openTab('${esc(ext.popup_url)}')">Popup</button>` : ""}
@@ -1996,11 +2133,7 @@ function renderExtensions(app) {
     btn.disabled = true;
     btn.textContent = L("Загрузка...", "Downloading...");
     try {
-      const res = await fetch("crimson://api/extensions/install_webstore", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ input: val })
-      });
+      const res = await fetch("crimson://api/extensions/install_webstore?input=" + encodeURIComponent(val));
       const data = await res.json();
       if (data.ok) {
         toast(L("Установлено: ", "Installed: ") + data.extension.name);
@@ -2028,6 +2161,11 @@ async function removeExt(id) {
   await fetch("crimson://api/extensions/remove?id=" + encodeURIComponent(id));
   toast(L("Расширение удалено", "Extension removed"));
   fetchState();
+}
+
+async function restartCrimson() {
+  toast(L("Перезапуск Crimson Browser...", "Restarting Crimson Browser..."));
+  await fetch("crimson://api/restart");
 }
 
 /* =========================================================================
@@ -2115,7 +2253,6 @@ function drawPasswords(app) {
     const password = document.getElementById("pw-pass").value;
     await fetch("crimson://api/passwords/save", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url, username, password, source: "Crimson Browser" })
     });
     toast(L("Пароль сохранён в зашифрованном сейфе", "Password saved to encrypted vault"));
@@ -2239,7 +2376,7 @@ function drawImport(app) {
       </section>
     `}
 
-    ${LAST_IMPORT_REPORT ? `
+    ${LAST_IMPORT_REPORT ? (LAST_IMPORT_REPORT.ok ? `
       <section class="settings-group" style="border-color:rgba(52,211,153,0.45)">
         <h2 style="color:#6ee7b7">✓ ${L("Импорт завершён:", "Import Complete:")} ${esc(LAST_IMPORT_REPORT.browser)} (${esc(LAST_IMPORT_REPORT.profile)})</h2>
         <div class="stat-tiles">
@@ -2256,11 +2393,18 @@ function drawImport(app) {
         ` : ""}
         <div class="row-actions" style="margin-top:14px;flex-wrap:wrap">
           <a class="btn btn-ghost btn-sm" href="crimson://bookmarks">${L("Открыть закладки", "View Bookmarks")}</a>
+          <a class="btn btn-ghost btn-sm" href="crimson://history">${L("Открыть историю", "View History")}</a>
           <a class="btn btn-ghost btn-sm" href="crimson://passwords">${L("Открыть пароли", "View Passwords")}</a>
           <a class="btn btn-ghost btn-sm" href="crimson://extensions">${L("Открыть расширения", "View Extensions")}</a>
+          ${LAST_IMPORT_REPORT.extensions_imported > 0 ? `<button class="btn btn-primary btn-sm" onclick="restartCrimson()">↻ ${L("Перезапустить для активации расширений", "Restart to activate extensions")}</button>` : ""}
         </div>
       </section>
-    ` : ""}
+    ` : `
+      <section class="settings-group" style="border-color:rgba(244,63,94,0.6)">
+        <h2 style="color:#fda4af">⚠ ${L("Не удалось выполнить импорт", "Import Failed")}</h2>
+        <div style="font-size:13px;color:#fda4af">${(LAST_IMPORT_REPORT.warnings || [L("Профиль не найден", "Profile not found")]).map(w => `<div>${esc(w)}</div>`).join("")}</div>
+      </section>
+    `) : ""}
   `;
 
   const rescanBtn = document.getElementById("btn-rescan");
@@ -2272,21 +2416,22 @@ function drawImport(app) {
       runBtn.disabled = true;
       runBtn.textContent = L("Перенос данных...", "Importing data...");
       try {
-        const res = await fetch("crimson://api/import/run", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            profile_id: selected.id,
-            bookmarks: document.getElementById("imp-bm").checked,
-            history: document.getElementById("imp-hist").checked,
-            passwords: document.getElementById("imp-pw").checked,
-            cookies: document.getElementById("imp-ck").checked,
-            extensions: document.getElementById("imp-ext").checked,
-          })
+        const qs = new URLSearchParams({
+          profile_id: selected.id,
+          bookmarks: document.getElementById("imp-bm").checked ? "1" : "0",
+          history: document.getElementById("imp-hist").checked ? "1" : "0",
+          passwords: document.getElementById("imp-pw").checked ? "1" : "0",
+          cookies: document.getElementById("imp-ck").checked ? "1" : "0",
+          extensions: document.getElementById("imp-ext").checked ? "1" : "0",
         });
+        const res = await fetch("crimson://api/import/run?" + qs.toString());
         LAST_IMPORT_REPORT = await res.json();
-        toast(L("Данные успешно перенесены!", "Data imported successfully!"));
-        await fetchState();
+        if (LAST_IMPORT_REPORT.ok) {
+          toast(L("Данные успешно перенесены!", "Data imported successfully!"));
+        } else {
+          toast(L("Ошибка импорта", "Import failed"));
+        }
+        drawImport(app);
       } catch (e) {
         toast(L("Ошибка при переносе данных", "Import failed"));
         runBtn.disabled = false;

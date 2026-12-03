@@ -70,6 +70,7 @@ pub enum UiCommand {
     ShowDownloadsIsland,
     RefreshDownloadsIsland,
     InjectCookies(Vec<ImportedCookie>),
+    RestartBrowser,
 }
 
 pub struct BrowserStore {

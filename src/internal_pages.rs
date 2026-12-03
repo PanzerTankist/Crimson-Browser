@@ -106,6 +106,7 @@ fn handle_api(
             let history = store.list_history();
             let downloads = store.list_downloads();
             let extensions = store.extensions.list();
+            let extensions_needs_restart = store.extensions.needs_restart();
             let passwords_count = store.passwords.count();
             PageResponse::json(json!({
                 "is_incognito": store.is_incognito,
@@ -115,6 +116,7 @@ fn handle_api(
                 "history": history,
                 "downloads": downloads,
                 "extensions": extensions,
+                "extensions_needs_restart": extensions_needs_restart,
                 "stats": {
                     "blocked_count": store.adblocker.total_blocked(),
                     "rule_count": store.adblocker.rule_count(),
@@ -260,18 +262,29 @@ fn handle_api(
             PageResponse::json(json!({ "ok": true, "settings": current }))
         }
 
+        // --- Restart Browser ---
+        "restart" => {
+            store.push_ui_command(UiCommand::RestartBrowser);
+            PageResponse::json(json!({ "ok": true }))
+        }
+
         // --- Extensions API ---
         "extensions/list" => {
-            PageResponse::json(json!({ "ok": true, "extensions": store.extensions.list() }))
+            PageResponse::json(json!({
+                "ok": true,
+                "extensions": store.extensions.list(),
+                "needs_restart": store.extensions.needs_restart(),
+            }))
         }
         "extensions/install_folder" => {
             let settings = store.get_settings();
             let en = settings.is_english();
             let lang = settings.language;
+            let owner_hwnd = *store.main_hwnd.read();
             let folder = if let Some(p) = query.get("path").filter(|s| !s.trim().is_empty()) {
                 Some(std::path::PathBuf::from(p))
             } else {
-                pick_extension_folder_dialog(en)
+                pick_extension_folder_dialog(en, owner_hwnd)
             };
             let Some(dir) = folder else {
                 return PageResponse::json(json!({ "ok": false, "canceled": true }));
@@ -282,7 +295,7 @@ fn handle_api(
             {
                 Ok(ext) => {
                     store.push_ui_command(UiCommand::SyncChrome);
-                    PageResponse::json(json!({ "ok": true, "extension": ext }))
+                    PageResponse::json(json!({ "ok": true, "extension": ext, "needs_restart": true }))
                 }
                 Err(err) => PageResponse::json(json!({ "ok": false, "error": err })),
             }
@@ -291,10 +304,11 @@ fn handle_api(
             let settings = store.get_settings();
             let en = settings.is_english();
             let lang = settings.language;
+            let owner_hwnd = *store.main_hwnd.read();
             let archive = if let Some(p) = query.get("path").filter(|s| !s.trim().is_empty()) {
                 Some(std::path::PathBuf::from(p))
             } else {
-                pick_extension_archive_dialog(en)
+                pick_extension_archive_dialog(en, owner_hwnd)
             };
             let Some(file_path) = archive else {
                 return PageResponse::json(json!({ "ok": false, "canceled": true }));
@@ -305,7 +319,7 @@ fn handle_api(
             {
                 Ok(ext) => {
                     store.push_ui_command(UiCommand::SyncChrome);
-                    PageResponse::json(json!({ "ok": true, "extension": ext }))
+                    PageResponse::json(json!({ "ok": true, "extension": ext, "needs_restart": true }))
                 }
                 Err(err) => PageResponse::json(json!({ "ok": false, "error": err })),
             }
@@ -323,7 +337,7 @@ fn handle_api(
             match store.extensions.install_from_webstore(&input, &lang) {
                 Ok(ext) => {
                     store.push_ui_command(UiCommand::SyncChrome);
-                    PageResponse::json(json!({ "ok": true, "extension": ext }))
+                    PageResponse::json(json!({ "ok": true, "extension": ext, "needs_restart": true }))
                 }
                 Err(err) => PageResponse::json(json!({ "ok": false, "error": err })),
             }
@@ -409,6 +423,11 @@ fn handle_api(
         "import/run" => {
             let mut profile_id = query.get("profile_id").cloned().unwrap_or_default();
             let mut opts = ImportOptions::default();
+            if let Some(v) = query.get("bookmarks") { opts.bookmarks = v == "1" || v == "true"; }
+            if let Some(v) = query.get("history") { opts.history = v == "1" || v == "true"; }
+            if let Some(v) = query.get("passwords") { opts.passwords = v == "1" || v == "true"; }
+            if let Some(v) = query.get("cookies") { opts.cookies = v == "1" || v == "true"; }
+            if let Some(v) = query.get("extensions") { opts.extensions = v == "1" || v == "true"; }
             if !post_body.is_empty() {
                 if let Ok(val) = serde_json::from_slice::<serde_json::Value>(post_body) {
                     if let Some(id) = val.get("profile_id").and_then(|v| v.as_str()) {

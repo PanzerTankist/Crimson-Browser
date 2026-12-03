@@ -1,8 +1,8 @@
-use crate::config::data_dir;
+use crate::config::{cef_cache_dir, data_dir};
 use chrono::{DateTime, Utc};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io::{Cursor, Read};
 use std::os::windows::ffi::OsStrExt;
@@ -83,11 +83,13 @@ pub struct InstalledExtension {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExtensionSummary {
     pub id: String,
+    pub chrome_id: Option<String>,
     pub name: String,
     pub version: String,
     pub description: String,
     pub manifest_version: u32,
     pub enabled: bool,
+    pub native_loaded: bool,
     pub icon_url: Option<String>,
     pub popup_url: Option<String>,
     pub options_url: Option<String>,
@@ -98,14 +100,25 @@ pub struct ExtensionSummary {
 }
 
 impl InstalledExtension {
-    pub fn to_summary(&self) -> ExtensionSummary {
+    pub fn to_summary(&self, native_loaded: bool, chrome_id: Option<String>) -> ExtensionSummary {
+        let base_scheme = if native_loaded {
+            if let Some(ref cid) = chrome_id {
+                format!("chrome-extension://{cid}")
+            } else {
+                format!("crimson-ext://{}", self.id)
+            }
+        } else {
+            format!("crimson-ext://{}", self.id)
+        };
         ExtensionSummary {
             id: self.id.clone(),
+            chrome_id,
             name: self.name.clone(),
             version: self.version.clone(),
             description: self.description.clone(),
             manifest_version: self.manifest_version,
             enabled: self.enabled,
+            native_loaded,
             icon_url: self
                 .icon
                 .as_ref()
@@ -113,11 +126,11 @@ impl InstalledExtension {
             popup_url: self
                 .popup
                 .as_ref()
-                .map(|p| format!("crimson-ext://{}/{}", self.id, p.trim_start_matches('/'))),
+                .map(|p| format!("{base_scheme}/{}", p.trim_start_matches('/'))),
             options_url: self
                 .options_page
                 .as_ref()
-                .map(|p| format!("crimson-ext://{}/{}", self.id, p.trim_start_matches('/'))),
+                .map(|p| format!("{base_scheme}/{}", p.trim_start_matches('/'))),
             permissions: self.permissions.clone(),
             content_script_count: self.content_scripts.len(),
             dnr_rule_count: self.dnr_rules.len(),
@@ -128,6 +141,7 @@ impl InstalledExtension {
 
 pub struct ExtensionManager {
     extensions: RwLock<Vec<InstalledExtension>>,
+    native_loaded_ids: RwLock<HashSet<String>>,
 }
 
 impl ExtensionManager {
@@ -146,14 +160,59 @@ impl ExtensionManager {
             .collect();
         Self {
             extensions: RwLock::new(list),
+            native_loaded_ids: RwLock::new(HashSet::new()),
         }
     }
 
+    /// Returns all enabled extension directories for Chromium's native `--load-extension` switch
+    /// and marks them as natively loaded so content scripts are not double-injected.
+    pub fn enabled_dirs_for_chromium(&self) -> Vec<String> {
+        let guard = self.extensions.read();
+        let mut native = self.native_loaded_ids.write();
+        native.clear();
+        let mut dirs = Vec::new();
+        for ext in guard.iter() {
+            if ext.enabled && Path::new(&ext.dir).join("manifest.json").is_file() {
+                // Clean _metadata folder if present so Chromium --load-extension never warns/rejects
+                let meta = Path::new(&ext.dir).join("_metadata");
+                if meta.is_dir() {
+                    let _ = std::fs::remove_dir_all(&meta);
+                }
+                dirs.push(ext.dir.clone());
+                native.insert(ext.id.clone());
+            }
+        }
+        dirs
+    }
+
+    /// True if extensions were installed, toggled, or removed since startup and a quick restart
+    /// will activate/deactivate them inside Chromium's native extension engine.
+    pub fn needs_restart(&self) -> bool {
+        let guard = self.extensions.read();
+        let native = self.native_loaded_ids.read();
+        let current_enabled: HashSet<&str> = guard
+            .iter()
+            .filter(|e| e.enabled)
+            .map(|e| e.id.as_str())
+            .collect();
+        if current_enabled.len() != native.len() {
+            return true;
+        }
+        current_enabled.iter().any(|id| !native.contains(*id))
+    }
+
     pub fn list(&self) -> Vec<ExtensionSummary> {
+        let native = self.native_loaded_ids.read();
+        let chrome_map = read_chromium_extension_id_map();
         self.extensions
             .read()
             .iter()
-            .map(InstalledExtension::to_summary)
+            .map(|e| {
+                let is_native = native.contains(&e.id);
+                let norm_dir = normalize_win_path(&e.dir);
+                let cid = chrome_map.get(&norm_dir).cloned();
+                e.to_summary(is_native, cid)
+            })
             .collect()
     }
 
@@ -223,9 +282,14 @@ impl ExtensionManager {
         }
         copy_dir_recursive(&actual_src, &dest_dir)
             .map_err(|e| format!("Failed to copy extension files: {e}"))?;
+        // Remove _metadata (Chrome Web Store verification folder) so Chromium --load-extension loads cleanly
+        let meta_dir = dest_dir.join("_metadata");
+        if meta_dir.is_dir() {
+            let _ = std::fs::remove_dir_all(&meta_dir);
+        }
 
         let ext = parse_installed_extension(&ext_id, &dest_dir, source, lang)?;
-        let summary = ext.to_summary();
+        let summary = ext.to_summary(false, None);
         self.upsert_extension(ext);
         Ok(summary)
     }
@@ -331,12 +395,14 @@ impl ExtensionManager {
         count
     }
 
-    /// Checks whether any enabled extension's DeclarativeNetRequest rules block `req_url`.
+    /// Checks whether any enabled extension's DeclarativeNetRequest rules block `req_url`
+    /// (for extensions not yet loaded natively in Chromium).
     pub fn should_block_dnr(&self, req_url: &str, page_host: Option<&str>) -> bool {
         let lower_url = req_url.to_lowercase();
         let guard = self.extensions.read();
+        let native = self.native_loaded_ids.read();
         for ext in guard.iter() {
-            if !ext.enabled || ext.dnr_rules.is_empty() {
+            if !ext.enabled || native.contains(&ext.id) || ext.dnr_rules.is_empty() {
                 continue;
             }
             for rule in &ext.dnr_rules {
@@ -370,10 +436,11 @@ impl ExtensionManager {
             return Vec::new();
         }
         let guard = self.extensions.read();
+        let native = self.native_loaded_ids.read();
         let mut out = Vec::new();
 
         for ext in guard.iter() {
-            if !ext.enabled || ext.content_scripts.is_empty() {
+            if !ext.enabled || native.contains(&ext.id) || ext.content_scripts.is_empty() {
                 continue;
             }
             let base = PathBuf::from(&ext.dir);
@@ -815,7 +882,6 @@ function __makeStorageArea() {{
       try {{
         fetch('crimson://api/ext/storage?id=' + encodeURIComponent(__EXT_ID), {{
           method: 'POST',
-          headers: {{ 'Content-Type': 'application/json' }},
           body: JSON.stringify(items || {{}})
         }}).catch(() => {{}});
       }} catch(e) {{}}
@@ -1079,9 +1145,11 @@ fn download_crx_from_webstore(ext_id: &str) -> Result<Vec<u8>, String> {
 
 fn winhttp_https_get(host: &str, path: &str) -> Result<Vec<u8>, String> {
     unsafe {
-        let ua: Vec<u16> = OsStr::new("CrimsonBrowser/1.0 Chrome/134.0.0.0\0")
-            .encode_wide()
-            .collect();
+        let ua: Vec<u16> = OsStr::new(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36\0",
+        )
+        .encode_wide()
+        .collect();
         let h_session = WinHttpOpen(
             PCWSTR(ua.as_ptr()),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
@@ -1180,8 +1248,9 @@ fn winhttp_https_get(host: &str, path: &str) -> Result<Vec<u8>, String> {
 // Native Windows Pickers (Folder & .CRX/.ZIP File)
 // ---------------------------------------------------------------------------
 
-pub fn pick_extension_folder_dialog(en: bool) -> Option<PathBuf> {
-    unsafe {
+pub fn pick_extension_folder_dialog(en: bool, owner_hwnd: isize) -> Option<PathBuf> {
+    // Run COM IFileOpenDialog on a dedicated STA thread so it never hits RPC_E_CHANGED_MODE on CEF's MTA IO thread
+    std::thread::spawn(move || unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let dialog: IFileOpenDialog = match CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL) {
             Ok(d) => d,
@@ -1200,8 +1269,13 @@ pub fn pick_extension_folder_dialog(en: bool) -> Option<PathBuf> {
         if let Ok(opts) = dialog.GetOptions() {
             let _ = dialog.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
         }
+        let owner = if owner_hwnd != 0 {
+            Some(HWND(owner_hwnd as *mut _))
+        } else {
+            None
+        };
         let mut picked = None;
-        if dialog.Show(None).is_ok() {
+        if dialog.Show(owner).is_ok() {
             if let Ok(item) = dialog.GetResult() {
                 if let Ok(pwstr) = item.GetDisplayName(SIGDN_FILESYSPATH) {
                     if let Ok(s) = pwstr.to_string() {
@@ -1213,47 +1287,90 @@ pub fn pick_extension_folder_dialog(en: bool) -> Option<PathBuf> {
         }
         CoUninitialize();
         picked
-    }
+    })
+    .join()
+    .ok()
+    .flatten()
 }
 
-pub fn pick_extension_archive_dialog(en: bool) -> Option<PathBuf> {
-    let filter_str = if en {
-        "Chrome Extensions (*.crx;*.zip)\0*.crx;*.zip\0All Files (*.*)\0*.*\0\0"
-    } else {
-        "Расширения Chrome (*.crx;*.zip)\0*.crx;*.zip\0Все файлы (*.*)\0*.*\0\0"
-    };
-    let filter_w: Vec<u16> = OsStr::new(filter_str).encode_wide().collect();
-    let title_str = if en {
-        "Install Extension (.crx / .zip)\0"
-    } else {
-        "Установить расширение (.crx / .zip)\0"
-    };
-    let title_w: Vec<u16> = OsStr::new(title_str).encode_wide().collect();
-    let mut file_buf = vec![0u16; 1024];
+pub fn pick_extension_archive_dialog(en: bool, owner_hwnd: isize) -> Option<PathBuf> {
+    std::thread::spawn(move || {
+        let filter_str = if en {
+            "Chrome Extensions (*.crx;*.zip)\0*.crx;*.zip\0All Files (*.*)\0*.*\0\0"
+        } else {
+            "Расширения Chrome (*.crx;*.zip)\0*.crx;*.zip\0Все файлы (*.*)\0*.*\0\0"
+        };
+        let filter_w: Vec<u16> = OsStr::new(filter_str).encode_wide().collect();
+        let title_str = if en {
+            "Install Extension (.crx / .zip)\0"
+        } else {
+            "Установить расширение (.crx / .zip)\0"
+        };
+        let title_w: Vec<u16> = OsStr::new(title_str).encode_wide().collect();
+        let mut file_buf = vec![0u16; 1024];
 
-    let mut ofn = OPENFILENAMEW {
-        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
-        hwndOwner: HWND::default(),
-        lpstrFilter: PCWSTR(filter_w.as_ptr()),
-        nFilterIndex: 1,
-        lpstrFile: PWSTR(file_buf.as_mut_ptr()),
-        nMaxFile: file_buf.len() as u32,
-        lpstrTitle: PCWSTR(title_w.as_ptr()),
-        Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
-        ..Default::default()
-    };
+        let mut ofn = OPENFILENAMEW {
+            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: if owner_hwnd != 0 {
+                HWND(owner_hwnd as *mut _)
+            } else {
+                HWND::default()
+            },
+            lpstrFilter: PCWSTR(filter_w.as_ptr()),
+            nFilterIndex: 1,
+            lpstrFile: PWSTR(file_buf.as_mut_ptr()),
+            nMaxFile: file_buf.len() as u32,
+            lpstrTitle: PCWSTR(title_w.as_ptr()),
+            Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+            ..Default::default()
+        };
 
-    let ok = unsafe { GetOpenFileNameW(&mut ofn).as_bool() };
-    if !ok {
-        return None;
+        let ok = unsafe { GetOpenFileNameW(&mut ofn).as_bool() };
+        if !ok {
+            return None;
+        }
+        let nul = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+        let chosen = String::from_utf16_lossy(&file_buf[..nul]);
+        if chosen.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(chosen))
+        }
+    })
+    .join()
+    .ok()
+    .flatten()
+}
+
+fn normalize_win_path(p: &str) -> String {
+    p.trim()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase()
+}
+
+/// Reads Chromium's `Default/Preferences` to map unpacked extension folder paths -> real Chromium extension IDs.
+fn read_chromium_extension_id_map() -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let prefs_path = cef_cache_dir().join("Default").join("Preferences");
+    let Ok(raw) = std::fs::read_to_string(&prefs_path) else {
+        return map;
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(raw.trim_start_matches('\u{feff}')) else {
+        return map;
+    };
+    if let Some(settings) = json
+        .get("extensions")
+        .and_then(|e| e.get("settings"))
+        .and_then(|s| s.as_object())
+    {
+        for (chrome_id, entry) in settings {
+            if let Some(path) = entry.get("path").and_then(|v| v.as_str()) {
+                map.insert(normalize_win_path(path), chrome_id.clone());
+            }
+        }
     }
-    let nul = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
-    let chosen = String::from_utf16_lossy(&file_buf[..nul]);
-    if chosen.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(chosen))
-    }
+    map
 }
 
 // ---------------------------------------------------------------------------
