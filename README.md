@@ -1,6 +1,5 @@
 <div align="center">
 
-<img src="assets/crimson_logo.png" width="120" alt="Crimson Browser logo">
 
 # Crimson Browser
 
@@ -12,9 +11,8 @@
 ![Chromium](https://img.shields.io/badge/Chromium-158-fb7185?style=for-the-badge&logo=googlechrome&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-9f1239?style=for-the-badge&logo=windows&logoColor=white)
 
-[🌐 Website](https://panzertankist.github.io/Crimson-Browser/) · [⬇️ Download](https://github.com/PanzerTankist/Crimson-Browser/releases/download/v1.0.0/CrimsonBrowserSetup.exe) · [🇷🇺 Русская версия](#-на-русском)
+[🌐 Website](https://crimson-browser.archiartix2.workers.dev/) · [⬇️ Download](https://github.com/PanzerTankist/Crimson-Browser/releases/tag/v2.0.0/CrimsonBrowserSetup.exe) · [🇷🇺 Русская версия](#-на-русском)
 
-<img src="assets/screenshots/browser.png" alt="Crimson Browser" width="900">
 
 </div>
 
