@@ -1,20 +1,18 @@
 <div align="center">
 
-<img src="assets/crimson_logo.png" width="120" alt="Crimson Browser logo">
 
 # Crimson Browser
 
 **A fast, private, native browser written in Rust — powered by real Chromium 158, with zero WebView2.**
 
-[![Download](https://img.shields.io/badge/Download-CrimsonBrowserSetup.exe-e11d48?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/PanzerTankist/Crimson-Browser/releases/download/v1.0.0/CrimsonBrowserSetup.exe)
+[![Download](https://img.shields.io/badge/Download-CrimsonBrowserSetup.exe-e11d48?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/PanzerTankist/Crimson-Browser/releases/download/v2.0.0/CrimsonBrowserSetup.exe)
 [![Release](https://img.shields.io/github/v/release/PanzerTankist/Crimson-Browser?style=for-the-badge&color=be123c)](https://github.com/PanzerTankist/Crimson-Browser/releases)
 ![Rust](https://img.shields.io/badge/Rust-2021-f43f5e?style=for-the-badge&logo=rust&logoColor=white)
 ![Chromium](https://img.shields.io/badge/Chromium-158-fb7185?style=for-the-badge&logo=googlechrome&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-9f1239?style=for-the-badge&logo=windows&logoColor=white)
 
-[🌐 Website](https://panzertankist.github.io/Crimson-Browser/) · [⬇️ Download](https://github.com/PanzerTankist/Crimson-Browser/releases/download/v1.0.0/CrimsonBrowserSetup.exe) · [🇷🇺 Русская версия](#-на-русском)
+[🌐 Website](https://crimson-browser.archiartix2.workers.dev/) · [⬇️ Download](https://github.com/PanzerTankist/Crimson-Browser/releases/download/v2.0.0/CrimsonBrowserSetup.exe) · [🇷🇺 Русская версия](#-на-русском)
 
-<img src="assets/screenshots/browser.png" alt="Crimson Browser" width="900">
 
 </div>
 
@@ -49,7 +47,7 @@
 
 ## 📥 Install
 
-1. Download **[CrimsonBrowserSetup.exe](https://github.com/PanzerTankist/Crimson-Browser/releases/download/v1.0.0/CrimsonBrowserSetup.exe)** (~190 MB).
+1. Download **[CrimsonBrowserSetup.exe](https://github.com/PanzerTankist/Crimson-Browser/releases/download/v2.0.0/CrimsonBrowserSetup.exe)** (~190 MB).
 2. Run it, pick your language, window-button style and shortcuts.
 3. Done — no admin rights required (per-user install). Uninstall any time from *Windows → Installed apps*.
 
@@ -117,7 +115,7 @@ Add your license here (for example MIT). Chromium and CEF are distributed under 
 
 **Возможности:** живой интерфейс на 60 FPS, блокировщик рекламы Crimson Shield, Инкогнито только в памяти, расширения Chrome (MV2/MV3, `.crx`, `.zip`, Chrome Web Store), перенос закладок, истории, паролей, cookies и расширений из Chrome / Edge / Яндекс / Brave / Opera / Firefox, менеджер паролей на Windows DPAPI, свои контекстные меню, кнопки окна Windows или macOS, русский и английский язык, собственный установщик.
 
-**Установка:** скачайте [CrimsonBrowserSetup.exe](https://github.com/PanzerTankist/Crimson-Browser/releases/download/v1.0.0/CrimsonBrowserSetup.exe), запустите и выберите язык, стиль кнопок и ярлыки. Права администратора не нужны. Если SmartScreen предупреждает — «Подробнее → Выполнить в любом случае».
+**Установка:** скачайте [CrimsonBrowserSetup.exe](https://github.com/PanzerTankist/Crimson-Browser/releases/download/v2.0.0/CrimsonBrowserSetup.exe), запустите и выберите язык, стиль кнопок и ярлыки. Права администратора не нужны. Если SmartScreen предупреждает — «Подробнее → Выполнить в любом случае».
 
 **Перенос данных:** откройте `crimson://import`, выберите профиль браузера и нужные данные. Предварительно закройте исходный браузер. Часть паролей и cookies Chrome 127+ / Edge 130+ защищена шифрованием, привязанным к самому браузеру, — они пропускаются и показываются в отчёте.
 
