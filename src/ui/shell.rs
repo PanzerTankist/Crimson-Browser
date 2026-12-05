@@ -9,7 +9,9 @@ use crate::config::{
 };
 use crate::storage::{BrowserStore, UiCommand};
 use crate::ui::canvas::{decode_crimson_logo_bgra, lerp_rgba, PixelCanvas};
-use crate::ui::context_menu::{build_tab_menu_items, ContextMenuAction, CrimsonContextMenu};
+use crate::ui::context_menu::{
+    build_tab_menu_items, build_toolbar_menu_items, ContextMenuAction, CrimsonContextMenu,
+};
 use crate::ui::downloads_island::DownloadsIsland;
 use crate::ui::omnibox_popup::{build_suggestions, OmniboxPopup, SuggestionKind};
 use crate::ui::shield_island::ShieldIsland;
@@ -1600,6 +1602,12 @@ impl BrowserShell {
                     self.toggle_pin_tab(idx);
                 }
             }
+            ContextMenuAction::ToggleToolbarButton(key) => {
+                self.store.toggle_toolbar_button(&key);
+            }
+            ContextMenuAction::ResetToolbarButtons => {
+                self.store.reset_toolbar_buttons();
+            }
             ContextMenuAction::ToggleMuteTab(tid) => {
                 if let Some(idx) = self.tabs.iter().position(|t| t.id == tid) {
                     self.toggle_mute_tab(idx);
@@ -1919,14 +1927,29 @@ impl BrowserShell {
             rx -= width + gap;
         };
 
+        let tb_cfg = self.store.settings.read().clone();
         push_right(btn_w, HitTarget::MenuSettings);
-        push_right(btn_w, HitTarget::DevTools);
-        push_right(btn_w, HitTarget::HistoryPage);
-        push_right(btn_w, HitTarget::Downloads);
-        push_right(btn_w, HitTarget::ExtensionsBtn);
-        push_right(btn_w, HitTarget::ScreenshotBtn);
-        push_right(btn_w, HitTarget::SplitViewBtn);
-        push_right(incog_w, HitTarget::IncognitoBtn);
+        if tb_cfg.is_toolbar_button_visible("devtools") {
+            push_right(btn_w, HitTarget::DevTools);
+        }
+        if tb_cfg.is_toolbar_button_visible("history") {
+            push_right(btn_w, HitTarget::HistoryPage);
+        }
+        if tb_cfg.is_toolbar_button_visible("downloads") {
+            push_right(btn_w, HitTarget::Downloads);
+        }
+        if tb_cfg.is_toolbar_button_visible("extensions") {
+            push_right(btn_w, HitTarget::ExtensionsBtn);
+        }
+        if tb_cfg.is_toolbar_button_visible("screenshot") {
+            push_right(btn_w, HitTarget::ScreenshotBtn);
+        }
+        if tb_cfg.is_toolbar_button_visible("split_view") {
+            push_right(btn_w, HitTarget::SplitViewBtn);
+        }
+        if self.store.is_incognito || tb_cfg.is_toolbar_button_visible("incognito") {
+            push_right(incog_w, HitTarget::IncognitoBtn);
+        }
         if zoom_pct != 100 {
             push_right(zoom_w, HitTarget::ZoomBadge);
         }
@@ -2210,7 +2233,8 @@ impl BrowserShell {
     }
 
     fn on_right_click(&mut self, x: i32, y: i32) {
-        let tab_idx = match self.hit_test(x, y) {
+        let hit = self.hit_test(x, y);
+        let tab_idx = match hit {
             HitTarget::Tab(i) | HitTarget::TabClose(i) | HitTarget::TabMute(i) => Some(i),
             _ => None,
         };
@@ -2226,6 +2250,35 @@ impl BrowserShell {
                 OmniboxPopup::hide();
                 CrimsonContextMenu::show(tab.id, pt.x, pt.y, items);
             }
+            return;
+        }
+
+        // Right-click any quick-access toolbar button or the toolbar strip -> Unpin / Pin menu!
+        let clicked_tb_key = match hit {
+            HitTarget::IncognitoBtn => Some("incognito"),
+            HitTarget::SplitViewBtn => Some("split_view"),
+            HitTarget::ScreenshotBtn => Some("screenshot"),
+            HitTarget::ExtensionsBtn => Some("extensions"),
+            HitTarget::Downloads => Some("downloads"),
+            HitTarget::HistoryPage => Some("history"),
+            HitTarget::DevTools => Some("devtools"),
+            _ => None,
+        };
+        let tab_h = self.scale(TAB_BAR_H);
+        let tb_h = self.scale(TOOLBAR_H);
+        let in_toolbar = y >= tab_h && y < tab_h + tb_h;
+        if clicked_tb_key.is_some() || hit == HitTarget::MenuSettings || in_toolbar {
+            let settings = self.store.get_settings();
+            let en = settings.is_english();
+            let items = build_toolbar_menu_items(clicked_tb_key, &settings.hidden_toolbar_buttons, en);
+            let mut pt = POINT { x, y };
+            unsafe {
+                let _ = ClientToScreen(self.hwnd, &mut pt);
+            }
+            DownloadsIsland::hide();
+            OmniboxPopup::hide();
+            ShieldIsland::hide();
+            CrimsonContextMenu::show(0, pt.x, pt.y, items);
         }
     }
 
@@ -2356,6 +2409,53 @@ impl BrowserShell {
             SelectObject(mem_dc, old_bmp);
             let _ = DeleteObject(mem_bmp.into());
             let _ = DeleteDC(mem_dc);
+
+            // Paint dark Crimson Split View divider directly so there is NEVER a white gap between panes!
+            if self.split_pane_index().is_some() {
+                let vp = self.viewport_rect();
+                let vp_w = (vp.right - vp.left).max(1);
+                let vp_h = (vp.bottom - vp.top).max(1);
+                let div_w = self.scale(6).max(4);
+                let left_w = (((vp_w - div_w).max(120)) as f32 * self.split_ratio.clamp(0.22, 0.78)) as i32;
+                let div_x = vp.left + left_w;
+                let hot = self.dragging_split || self.hover_target == HitTarget::SplitDivider;
+
+                let mut div_c = PixelCanvas::new(div_w, vp_h);
+                div_c.fill_rect(
+                    0,
+                    0,
+                    div_w,
+                    vp_h,
+                    if self.store.is_incognito {
+                        Rgba::rgb(13, 8, 22)
+                    } else {
+                        Rgba::rgb(14, 7, 12)
+                    },
+                );
+                // Center crimson hairline
+                let line_col = if hot {
+                    Rgba::new(244, 63, 94, 210)
+                } else {
+                    Rgba::new(225, 29, 72, 75)
+                };
+                div_c.fill_rect(div_w / 2, 0, 1, vp_h, line_col);
+                // Center vertical grip pill
+                let pill_h = self.scale(48).min(vp_h / 2).max(20);
+                let pill_w = (div_w - 2).max(2);
+                let pill_x = ((div_w - pill_w) / 2) as f32;
+                let pill_y = ((vp_h - pill_h) / 2) as f32;
+                div_c.draw_rounded_rect(
+                    pill_x,
+                    pill_y,
+                    pill_w as f32,
+                    pill_h as f32,
+                    (pill_w as f32) * 0.5,
+                    if hot { ACCENT_BRIGHT } else { Rgba::new(225, 29, 72, 130) },
+                    None,
+                );
+                div_c.blit_to_hdc(hdc, div_x, vp.top);
+            }
+
             let _ = EndPaint(self.hwnd, &ps);
         }
     }
@@ -3534,20 +3634,30 @@ unsafe extern "system" fn main_wnd_proc(
         WM_SETCURSOR => {
             if (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
                 let mut cursor_hand = false;
+                let mut cursor_split = false;
                 SHELL.with(|cell| {
                     if let Ok(guard) = cell.try_borrow() {
                         if let Some(shell) = guard.as_ref() {
-                            cursor_hand = !matches!(
-                                shell.hover_target,
-                                HitTarget::None
-                                    | HitTarget::Omnibox
-                                    | HitTarget::WinMin
-                                    | HitTarget::WinMax
-                                    | HitTarget::WinClose
-                            );
+                            cursor_split = shell.dragging_split
+                                || shell.hover_target == HitTarget::SplitDivider;
+                            cursor_hand = !cursor_split
+                                && !matches!(
+                                    shell.hover_target,
+                                    HitTarget::None
+                                        | HitTarget::Omnibox
+                                        | HitTarget::WinMin
+                                        | HitTarget::WinMax
+                                        | HitTarget::WinClose
+                                );
                         }
                     }
                 });
+                if cursor_split {
+                    if let Ok(c) = LoadCursorW(None, IDC_SIZEWE) {
+                        SetCursor(Some(c));
+                        return LRESULT(1);
+                    }
+                }
                 if cursor_hand {
                     if let Ok(c) = LoadCursorW(None, IDC_HAND) {
                         SetCursor(Some(c));

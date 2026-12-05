@@ -267,6 +267,17 @@ fn handle_api(
             store.push_ui_command(UiCommand::RestartBrowser);
             PageResponse::json(json!({ "ok": true }))
         }
+        "toolbar/toggle" => {
+            if let Some(key) = query.get("key") {
+                let visible = store.toggle_toolbar_button(key);
+                return PageResponse::json(json!({ "ok": true, "visible": visible }));
+            }
+            PageResponse::json(json!({ "ok": false }))
+        }
+        "toolbar/reset" => {
+            store.reset_toolbar_buttons();
+            PageResponse::json(json!({ "ok": true }))
+        }
 
         // --- Extensions API ---
         "extensions/list" => {

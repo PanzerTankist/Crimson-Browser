@@ -1899,6 +1899,31 @@ function renderSettings(app) {
     </section>
 
     <section class="settings-group">
+      <h2>${L("Панель быстрого доступа (кнопки справа)", "Quick-Access Toolbar Buttons")}</h2>
+      <div class="row-sub" style="margin:-6px 0 12px">${L("Закрепляйте или открепляйте нужные фишки. Также можно кликнуть правой кнопкой мыши прямо по любой кнопке на панели!", "Pin or unpin toolbar features instantly. You can also right-click any button directly on the toolbar!")}</div>
+      ${[
+        ["incognito", L("Окно Инкогнито", "Incognito Window"), "Ctrl+Shift+N"],
+        ["split_view", L("Разделение экрана (Split View)", "Split View"), "Ctrl+Shift+S"],
+        ["screenshot", L("Скриншот страницы", "Page Screenshot"), "Ctrl+Shift+P"],
+        ["extensions", L("Расширения", "Extensions"), "crimson://extensions"],
+        ["downloads", L("Загрузки", "Downloads"), "Ctrl+J"],
+        ["history", L("История", "History"), "Ctrl+H"],
+        ["devtools", L("Инструменты разработчика (DevTools)", "Developer Tools (DevTools)"), "F12"],
+      ].map(([key, label, hint]) => {
+        const hidden = (s.hidden_toolbar_buttons || []).some(k => k.toLowerCase() === key);
+        return `
+          <div class="setting-row">
+            <div class="setting-info">
+              <strong>${label}</strong>
+              <span>${hint}</span>
+            </div>
+            <label class="switch"><input type="checkbox" ${!hidden ? "checked" : ""} onchange="toggleToolbarBtn('${key}')"><span class="slider"></span></label>
+          </div>
+        `;
+      }).join("")}
+    </section>
+
+    <section class="settings-group">
       <h2>${L("Расширения, пароли и перенос данных", "Extensions, Passwords & Data Transfer")}</h2>
       <div class="setting-row">
         <div class="setting-info">
@@ -2027,6 +2052,12 @@ async function clearDl() { await fetch("crimson://api/downloads/clear"); toast(L
 async function openDownload(p) { await fetch("crimson://api/downloads/open?path=" + encodeURIComponent(p)); }
 async function revealDownload(p) { await fetch("crimson://api/downloads/reveal?path=" + encodeURIComponent(p)); }
 async function openTab(u) { await fetch("crimson://api/open_tab?url=" + encodeURIComponent(u)); }
+async function toggleToolbarBtn(key) {
+  const res = await fetch("crimson://api/toolbar/toggle?key=" + encodeURIComponent(key));
+  const data = await res.json();
+  toast(data.visible ? L("Кнопка закреплена на панели", "Button pinned to toolbar") : L("Кнопка откреплена с панели", "Button unpinned from toolbar"));
+  fetchState();
+}
 
 /* =========================================================================
    EXTENSIONS MANAGER (crimson://extensions)

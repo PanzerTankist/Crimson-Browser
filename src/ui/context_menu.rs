@@ -55,6 +55,8 @@ pub enum ContextMenuAction {
     OpenDownloads,
     ViewSource,
     InspectElement(i32, i32),
+    ToggleToolbarButton(String),
+    ResetToolbarButtons,
 }
 
 #[derive(Debug, Clone)]
@@ -379,6 +381,74 @@ pub fn build_tab_menu_items(
     ]
 }
 
+pub const TOOLBAR_BUTTONS: &[(&str, &str, &str)] = &[
+    ("incognito", "Инкогнито", "Incognito"),
+    ("split_view", "Разделение экрана", "Split View"),
+    ("screenshot", "Скриншот страницы", "Page Screenshot"),
+    ("extensions", "Расширения", "Extensions"),
+    ("downloads", "Загрузки", "Downloads"),
+    ("history", "История", "History"),
+    ("devtools", "DevTools", "DevTools"),
+];
+
+pub fn build_toolbar_menu_items(
+    clicked_key: Option<&str>,
+    hidden: &[String],
+    en: bool,
+) -> Vec<ContextMenuItem> {
+    let mut items = Vec::new();
+    let is_hidden = |k: &str| hidden.iter().any(|h| h.eq_ignore_ascii_case(k));
+
+    if let Some(ck) = clicked_key {
+        if let Some((_, ru, en_lbl)) = TOOLBAR_BUTTONS.iter().find(|(k, _, _)| *k == ck) {
+            let name = if en { *en_lbl } else { *ru };
+            items.push(ContextMenuItem::Action {
+                label: if en {
+                    format!("Unpin \"{name}\"")
+                } else {
+                    format!("Открепить «{name}»")
+                },
+                shortcut: "",
+                enabled: true,
+                accent: true,
+                action: ContextMenuAction::ToggleToolbarButton(ck.to_string()),
+            });
+            items.push(ContextMenuItem::Separator);
+        }
+    }
+
+    for &(key, ru, en_lbl) in TOOLBAR_BUTTONS {
+        let visible = !is_hidden(key);
+        let name = if en { en_lbl } else { ru };
+        let mark = if visible { "✓  " } else { "    " };
+        items.push(ContextMenuItem::Action {
+            label: format!("{mark}{name}"),
+            shortcut: "",
+            enabled: true,
+            accent: false,
+            action: ContextMenuAction::ToggleToolbarButton(key.to_string()),
+        });
+    }
+
+    if !hidden.is_empty() {
+        items.push(ContextMenuItem::Separator);
+        items.push(ContextMenuItem::Action {
+            label: if en {
+                "Show all toolbar buttons"
+            } else {
+                "Показать все кнопки"
+            }
+            .to_string(),
+            shortcut: "",
+            enabled: true,
+            accent: false,
+            action: ContextMenuAction::ResetToolbarButtons,
+        });
+    }
+
+    items
+}
+
 struct RowLayout {
     index: usize,
     rect: RECT,
@@ -568,7 +638,7 @@ impl ContextMenuState {
             })
             .max()
             .unwrap_or(20);
-        let est_w = self.scale((120 + max_chars as i32 * 7).clamp(242, 348));
+        let est_w = self.scale((100 + max_chars as i32 * 8).clamp(242, 360));
 
         self.rows.clear();
         let mut y = pad_y;
@@ -610,10 +680,18 @@ impl ContextMenuState {
         self.hover_idx = None;
         self.compute_layout();
 
-        // Clamp within monitor work area so the menu never overflows screen bounds
+        // Clamp within monitor work area (and keep right-edge toolbar menus neatly inside the window)
         let mut x = screen_x;
         let mut y = screen_y;
         unsafe {
+            let mut owner_rect = RECT::default();
+            if GetWindowRect(self.owner, &mut owner_rect).is_ok()
+                && (owner_rect.right - owner_rect.left) > self.width + 24
+                && x + self.width > owner_rect.right - 6
+                && screen_x - self.width >= owner_rect.left + 6
+            {
+                x = screen_x - self.width;
+            }
             let mon = MonitorFromPoint(POINT { x: screen_x, y: screen_y }, MONITOR_DEFAULTTONEAREST);
             let mut mi = MONITORINFO {
                 cbSize: std::mem::size_of::<MONITORINFO>() as u32,

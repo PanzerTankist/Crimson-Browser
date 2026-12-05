@@ -242,6 +242,38 @@ impl BrowserStore {
         visible
     }
 
+    pub fn toggle_toolbar_button(&self, key: &str) -> bool {
+        let k = key.trim().to_lowercase();
+        if k.is_empty() {
+            return true;
+        }
+        let mut s = self.settings.write();
+        let now_visible = if let Some(pos) = s
+            .hidden_toolbar_buttons
+            .iter()
+            .position(|x| x.eq_ignore_ascii_case(&k))
+        {
+            s.hidden_toolbar_buttons.remove(pos);
+            true
+        } else {
+            s.hidden_toolbar_buttons.push(k);
+            false
+        };
+        drop(s);
+        self.save_settings();
+        self.push_ui_command(UiCommand::SyncChrome);
+        now_visible
+    }
+
+    pub fn reset_toolbar_buttons(&self) {
+        {
+            let mut s = self.settings.write();
+            s.hidden_toolbar_buttons.clear();
+        }
+        self.save_settings();
+        self.push_ui_command(UiCommand::SyncChrome);
+    }
+
     pub fn save_settings(&self) {
         let s = self.settings.read().clone();
         save_json(&settings_path(), &s);

@@ -81,6 +81,7 @@ pub struct BrowserSettings {
     pub download_dir: String,
     pub custom_blocked_domains: Vec<String>,
     pub adblock_whitelisted_hosts: Vec<String>,
+    pub hidden_toolbar_buttons: Vec<String>,
     pub do_not_track: bool,
     pub onboarding_completed: bool,
 }
@@ -104,6 +105,7 @@ impl Default for BrowserSettings {
             download_dir,
             custom_blocked_domains: Vec::new(),
             adblock_whitelisted_hosts: Vec::new(),
+            hidden_toolbar_buttons: Vec::new(),
             do_not_track: true,
             onboarding_completed: false,
         }
@@ -117,6 +119,13 @@ impl BrowserSettings {
 
     pub fn is_macos_controls(&self) -> bool {
         self.window_controls_style.eq_ignore_ascii_case("macos")
+    }
+
+    pub fn is_toolbar_button_visible(&self, key: &str) -> bool {
+        !self
+            .hidden_toolbar_buttons
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case(key))
     }
 }
 
