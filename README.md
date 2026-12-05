@@ -19,7 +19,7 @@
 
 <br />
 
-<img src="assets/screenshots/splitview.png" width="880" alt="Crimson Browser — Split View and New Tab" />
+<img src="assets/screenshots/hero-splitview.png" width="880" alt="Crimson Browser — Split View and New Tab" />
 
 </div>
 
