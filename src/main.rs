@@ -17,8 +17,42 @@ use crate::ui::shell::BrowserShell;
 use cef::args::Args;
 use cef::{CefString, LogSeverity, Settings};
 use std::ptr;
+use std::time::Duration;
+
+fn wait_for_restarting_parent() {
+    let is_cef_subprocess = std::env::args().any(|a| a.starts_with("--type="));
+    if is_cef_subprocess {
+        return;
+    }
+    let Some(pid) = std::env::args().find_map(|a| {
+        a.strip_prefix("--restart-wait-pid=")
+            .and_then(|s| s.parse::<u32>().ok())
+    }) else {
+        return;
+    };
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> *mut std::ffi::c_void;
+        fn WaitForSingleObject(handle: *mut std::ffi::c_void, millis: u32) -> u32;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    unsafe {
+        let handle = OpenProcess(SYNCHRONIZE, 0, pid);
+        if !handle.is_null() {
+            let _ = WaitForSingleObject(handle, 10_000);
+            let _ = CloseHandle(handle);
+        }
+    }
+    // Brief grace window so Chromium helper processes release the profile lock cleanly
+    std::thread::sleep(Duration::from_millis(250));
+}
 
 fn main() {
+    wait_for_restarting_parent();
+
     // 1. Register exact CEF API version hash before any CEF call
     let _ = cef::api_hash(cef::sys::CEF_API_VERSION_LAST, 0);
 

@@ -1735,12 +1735,10 @@ impl BrowserShell {
                 }
                 UiCommand::RestartBrowser => {
                     if let Ok(exe) = std::env::current_exe() {
-                        use std::os::windows::process::CommandExt;
-                        let exe_str = exe.to_string_lossy().into_owned();
-                        let script = format!("ping -n 2 127.0.0.1 >nul & start \"\" \"{exe_str}\" {URL_EXTENSIONS}");
-                        let _ = std::process::Command::new("cmd.exe")
-                            .args(["/C", &script])
-                            .creation_flags(0x08000000) // CREATE_NO_WINDOW
+                        let pid = std::process::id();
+                        let _ = std::process::Command::new(exe)
+                            .arg(format!("--restart-wait-pid={pid}"))
+                            .arg(URL_EXTENSIONS)
                             .spawn();
                     }
                     unsafe {
