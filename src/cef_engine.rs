@@ -48,6 +48,8 @@ pub enum BrowserShortcut {
     Settings,
     NewIncognitoWindow,
     ToggleMuteTab,
+    ToggleSplitView,
+    Screenshot,
     Escape,
     SelectTab(usize),
 }
@@ -1161,7 +1163,7 @@ fn binary_value_to_vec(bin: &BinaryValue) -> Option<Vec<u8>> {
     Some(slice.to_vec())
 }
 
-fn write_image_to_clipboard(bgra: Option<&[u8]>, w: i32, h: i32, png: Option<&[u8]>) {
+pub fn write_image_to_clipboard(bgra: Option<&[u8]>, w: i32, h: i32, png: Option<&[u8]>) {
     unsafe {
         if OpenClipboard(None).is_err() {
             return;
@@ -1366,6 +1368,8 @@ wrap_keyboard_handler! {
                 (true, false, false, 0xBC) => Some(BrowserShortcut::Settings),          // Ctrl+,
                 (true, true, false, 0x4E) => Some(BrowserShortcut::NewIncognitoWindow), // Ctrl+Shift+N
                 (true, false, false, 0x4D) => Some(BrowserShortcut::ToggleMuteTab),     // Ctrl+M
+                (true, true, false, 0x53) => Some(BrowserShortcut::ToggleSplitView),    // Ctrl+Shift+S
+                (true, true, false, 0x50) => Some(BrowserShortcut::Screenshot),         // Ctrl+Shift+P
                 (false, false, false, 0x1B) => Some(BrowserShortcut::Escape),           // Esc
                 (true, false, false, k) if (0x31..=0x39).contains(&k) => {
                     Some(BrowserShortcut::SelectTab((k - 0x31) as usize))               // Ctrl+1..9

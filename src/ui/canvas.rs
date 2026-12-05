@@ -617,6 +617,46 @@ impl PixelCanvas {
         self.draw_circle_aa(bx + bw + s * 0.06, cy + s * 0.07, s * 0.14, color);
     }
 
+    pub fn icon_split_view(&mut self, cx: f32, cy: f32, s: f32, active: bool, color: Rgba) {
+        let t = (s * 0.13).max(1.2);
+        let w = s * 0.92;
+        let h = s * 0.72;
+        let x = cx - w * 0.5;
+        let y = cy - h * 0.5;
+        self.draw_rounded_rect(
+            x,
+            y,
+            w,
+            h,
+            s * 0.14,
+            if active { color.with_alpha(55) } else { color.with_alpha(18) },
+            Some((color, t)),
+        );
+        self.draw_line_aa(cx, y + t * 0.5, cx, y + h - t * 0.5, t, color);
+    }
+
+    pub fn icon_camera(&mut self, cx: f32, cy: f32, s: f32, color: Rgba) {
+        let t = (s * 0.13).max(1.2);
+        let w = s * 0.92;
+        let h = s * 0.64;
+        let x = cx - w * 0.5;
+        let y = cy - h * 0.42;
+        // Camera body
+        self.draw_rounded_rect(x, y, w, h, s * 0.14, color.with_alpha(24), Some((color, t)));
+        // Top viewfinder bump
+        self.draw_rounded_rect(
+            cx - s * 0.18,
+            y - s * 0.14,
+            s * 0.36,
+            s * 0.16,
+            s * 0.06,
+            color.with_alpha(45),
+            Some((color, t)),
+        );
+        // Lens ring
+        self.draw_circle_ring_aa(cx, y + h * 0.52, s * 0.19, t, color);
+    }
+
     pub fn icon_devtools(&mut self, cx: f32, cy: f32, s: f32, color: Rgba) {
         let t = (s * 0.14).max(1.2);
         // <

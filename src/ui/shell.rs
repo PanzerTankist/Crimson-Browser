@@ -1,7 +1,7 @@
 use crate::adblock::extract_web_host;
 use crate::cef_engine::{
     create_tab_browser, inject_cookies_into_cef, open_devtools_window, trigger_image_action,
-    BrowserEvent, BrowserShortcut, EventBus, ImageActionMode,
+    write_image_to_clipboard, BrowserEvent, BrowserShortcut, EventBus, ImageActionMode,
 };
 use crate::config::{
     internal_page_title, resolve_omnibox_input, APP_NAME, URL_BOOKMARKS, URL_EXTENSIONS,
@@ -77,12 +77,15 @@ enum HitTarget {
     AdBlock,
     ZoomBadge,
     IncognitoBtn,
+    SplitViewBtn,
+    ScreenshotBtn,
     ExtensionsBtn,
     Downloads,
     HistoryPage,
     DevTools,
     MenuSettings,
     BookmarkBarItem(usize),
+    SplitDivider,
     FindPrev,
     FindNext,
     FindClose,
@@ -180,6 +183,9 @@ pub struct BrowserShell {
     dragging_tab: Option<usize>,
     drag_start_x: i32,
     drag_active: bool,
+    split_tab_id: Option<u64>,
+    split_ratio: f32,
+    dragging_split: bool,
     logo_bgra: Option<(u32, u32, Vec<u8>)>,
     spin_phase: f32,
     shimmer_phase: f32,
@@ -423,6 +429,9 @@ impl BrowserShell {
                 dragging_tab: None,
                 drag_start_x: 0,
                 drag_active: false,
+                split_tab_id: None,
+                split_ratio: 0.5,
+                dragging_split: false,
                 logo_bgra: decode_crimson_logo_bgra(),
                 spin_phase: 0.0,
                 shimmer_phase: 0.0,
@@ -737,10 +746,151 @@ impl BrowserShell {
         self.tabs.get(self.active_tab)?.browser.clone()
     }
 
+    fn split_pane_index(&self) -> Option<usize> {
+        let sid = self.split_tab_id?;
+        let idx = self.tabs.iter().position(|t| t.id == sid)?;
+        if idx == self.active_tab {
+            None
+        } else {
+            Some(idx)
+        }
+    }
+
+    fn toggle_split_view(&mut self) {
+        if self.split_tab_id.is_some() {
+            self.split_tab_id = None;
+            self.dragging_split = false;
+            self.layout_controls();
+            self.sync_active_tab_visibility();
+            self.invalidate_chrome();
+            return;
+        }
+        if self.tabs.len() >= 2 {
+            let other = (self.active_tab + 1) % self.tabs.len();
+            self.split_tab_id = Some(self.tabs[other].id);
+        } else {
+            // Open a second tab on the right while keeping current tab active on the left
+            self.open_new_tab(URL_NEWTAB, false);
+            if let Some(last) = self.tabs.last() {
+                self.split_tab_id = Some(last.id);
+            }
+        }
+        self.split_ratio = 0.5;
+        self.layout_controls();
+        self.sync_active_tab_visibility();
+        self.invalidate_chrome();
+    }
+
+    fn capture_page_screenshot(&self) {
+        let Some(tab) = self.tabs.get(self.active_tab) else {
+            return;
+        };
+        let Some(bhwnd) = tab.browser_hwnd() else {
+            return;
+        };
+        unsafe {
+            let mut rc = RECT::default();
+            if GetClientRect(bhwnd, &mut rc).is_err() {
+                return;
+            }
+            let w = (rc.right - rc.left).max(1);
+            let h = (rc.bottom - rc.top).max(1);
+
+            let hdc_screen = GetDC(None);
+            let hdc_mem = CreateCompatibleDC(Some(hdc_screen));
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h, // top-down
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+            let Ok(hbmp) = CreateDIBSection(Some(hdc_mem), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+                let _ = DeleteDC(hdc_mem);
+                let _ = ReleaseDC(None, hdc_screen);
+                return;
+            };
+            let old = SelectObject(hdc_mem, hbmp.into());
+            // PW_RENDERFULLCONTENT = 2 captures GPU-composited Chromium surface
+            let _ = windows::Win32::Storage::Xps::PrintWindow(bhwnd, hdc_mem, windows::Win32::Storage::Xps::PRINT_WINDOW_FLAGS(2));
+            let byte_len = (w as usize) * (h as usize) * 4;
+            let bgra = if !bits.is_null() {
+                std::slice::from_raw_parts(bits as *const u8, byte_len).to_vec()
+            } else {
+                Vec::new()
+            };
+            let _ = SelectObject(hdc_mem, old);
+            let _ = DeleteObject(hbmp.into());
+            let _ = DeleteDC(hdc_mem);
+            let _ = ReleaseDC(None, hdc_screen);
+
+            if bgra.is_empty() {
+                return;
+            }
+
+            // Convert BGRA -> RGBA for PNG encoding
+            let mut rgba = bgra.clone();
+            for px in rgba.chunks_exact_mut(4) {
+                px.swap(0, 2);
+                px[3] = 255;
+            }
+            let mut png_bytes = Vec::new();
+            {
+                let mut enc = png::Encoder::new(&mut png_bytes, w as u32, h as u32);
+                enc.set_color(png::ColorType::Rgba);
+                enc.set_depth(png::BitDepth::Eight);
+                if let Ok(mut writer) = enc.write_header() {
+                    let _ = writer.write_image_data(&rgba);
+                }
+            }
+
+            // 1. Copy PNG + CF_DIB straight to Windows Clipboard!
+            write_image_to_clipboard(Some(&bgra), w, h, Some(&png_bytes));
+
+            // 2. Save PNG to Downloads folder & record in Crimson Downloads Island!
+            let dl_dir = std::path::PathBuf::from(self.store.get_settings().download_dir);
+            let _ = std::fs::create_dir_all(&dl_dir);
+            let ts = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
+            let filename = format!("Crimson_Screenshot_{ts}.png");
+            let full_path = dl_dir.join(&filename);
+            if std::fs::write(&full_path, &png_bytes).is_ok() {
+                let rec = crate::storage::DownloadRecord {
+                    id: (chrono::Utc::now().timestamp_millis() & 0x7FFFFFFF) as u32,
+                    filename,
+                    url: tab.url.clone(),
+                    full_path: full_path.to_string_lossy().into_owned(),
+                    total_bytes: png_bytes.len() as i64,
+                    received_bytes: png_bytes.len() as i64,
+                    speed_bps: 0,
+                    percent: 100,
+                    state: crate::storage::DownloadState::Complete,
+                    started_at: chrono::Utc::now(),
+                };
+                self.store.upsert_download(rec);
+                self.store.push_ui_command(UiCommand::ShowDownloadsIsland);
+            }
+        }
+    }
+
     fn sync_active_tab_visibility(&self) {
         let vp = self.viewport_rect();
         let w = (vp.right - vp.left).max(1);
         let h = (vp.bottom - vp.top).max(1);
+        let split_idx = self.split_pane_index();
+        let div_w = self.scale(6);
+        let left_w = if split_idx.is_some() {
+            (((w - div_w).max(120)) as f32 * self.split_ratio.clamp(0.22, 0.78)) as i32
+        } else {
+            w
+        };
+        let right_x = vp.left + left_w + div_w;
+        let right_w = (w - left_w - div_w).max(120);
 
         unsafe {
             for (i, tab) in self.tabs.iter().enumerate() {
@@ -751,7 +901,17 @@ impl BrowserShell {
                             None,
                             vp.left,
                             vp.top,
-                            w,
+                            left_w,
+                            h,
+                            SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        );
+                    } else if split_idx == Some(i) {
+                        let _ = SetWindowPos(
+                            bhwnd,
+                            None,
+                            right_x,
+                            vp.top,
+                            right_w,
                             h,
                             SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                         );
@@ -1105,6 +1265,8 @@ impl BrowserShell {
                 let idx = self.active_tab;
                 self.toggle_mute_tab(idx);
             }
+            BrowserShortcut::ToggleSplitView => self.toggle_split_view(),
+            BrowserShortcut::Screenshot => self.capture_page_screenshot(),
             BrowserShortcut::BookmarkCurrent => {
                 if let Some(tab) = self.tabs.get(self.active_tab) {
                     let t = tab.title.clone();
@@ -1762,6 +1924,8 @@ impl BrowserShell {
         push_right(btn_w, HitTarget::HistoryPage);
         push_right(btn_w, HitTarget::Downloads);
         push_right(btn_w, HitTarget::ExtensionsBtn);
+        push_right(btn_w, HitTarget::ScreenshotBtn);
+        push_right(btn_w, HitTarget::SplitViewBtn);
         push_right(incog_w, HitTarget::IncognitoBtn);
         if zoom_pct != 100 {
             push_right(zoom_w, HitTarget::ZoomBadge);
@@ -1883,6 +2047,23 @@ impl BrowserShell {
                 ctl_x += fbtn_w + self.scale(4);
             }
         }
+
+        // --- 6. Split View Draggable Divider ---
+        if self.split_pane_index().is_some() {
+            let vp = self.viewport_rect();
+            let vp_w = (vp.right - vp.left).max(1);
+            let div_w = self.scale(6);
+            let left_w = (((vp_w - div_w).max(120)) as f32 * self.split_ratio.clamp(0.22, 0.78)) as i32;
+            self.hit_regions.push(HitRegion {
+                rect: RECT {
+                    left: vp.left + left_w,
+                    top: vp.top,
+                    right: vp.left + left_w + div_w,
+                    bottom: vp.bottom,
+                },
+                target: HitTarget::SplitDivider,
+            });
+        }
     }
 
     fn hit_test(&self, x: i32, y: i32) -> HitTarget {
@@ -1986,7 +2167,15 @@ impl BrowserShell {
             }
             HitTarget::ZoomBadge => self.adjust_zoom(ZoomCommand::RESET),
             HitTarget::IncognitoBtn => spawn_incognito_window(None),
+            HitTarget::SplitViewBtn => self.toggle_split_view(),
+            HitTarget::ScreenshotBtn => self.capture_page_screenshot(),
             HitTarget::ExtensionsBtn => self.open_new_tab(URL_EXTENSIONS, true),
+            HitTarget::SplitDivider => {
+                self.dragging_split = true;
+                unsafe {
+                    let _ = SetCapture(self.hwnd);
+                }
+            }
             HitTarget::Downloads => {
                 let (ax, ay) = self.downloads_island_anchor();
                 DownloadsIsland::toggle(ax, ay);
@@ -2041,6 +2230,14 @@ impl BrowserShell {
     }
 
     fn on_left_up(&mut self) {
+        if self.dragging_split {
+            self.dragging_split = false;
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            self.invalidate_chrome();
+            return;
+        }
         if self.dragging_tab.is_some() {
             self.dragging_tab = None;
             self.drag_active = false;
@@ -2052,6 +2249,16 @@ impl BrowserShell {
     }
 
     fn on_mouse_move(&mut self, x: i32, y: i32) {
+        if self.dragging_split {
+            let vp = self.viewport_rect();
+            let w = (vp.right - vp.left).max(1) as f32;
+            let rel = ((x - vp.left) as f32 / w).clamp(0.22, 0.78);
+            self.split_ratio = rel;
+            self.layout_controls();
+            self.sync_active_tab_visibility();
+            self.invalidate_chrome();
+            return;
+        }
         if let Some(drag_idx) = self.dragging_tab {
             if (x - self.drag_start_x).abs() > self.scale(6) {
                 self.drag_active = true;
@@ -2686,6 +2893,38 @@ impl BrowserShell {
                             if is_hover { Rgba::rgb(192, 132, 252) } else { TEXT_SECONDARY },
                         );
                     }
+                }
+                HitTarget::SplitViewBtn => {
+                    let active = self.split_pane_index().is_some();
+                    if is_hover || active {
+                        c.draw_rounded_rect(
+                            r.left as f32,
+                            r.top as f32,
+                            rw,
+                            rh,
+                            self.scale(7) as f32,
+                            if active { BG_SHIELD_ON } else { BG_BTN_HOVER },
+                            None,
+                        );
+                    }
+                    c.icon_split_view(
+                        cx,
+                        cy,
+                        self.scale(13) as f32,
+                        active,
+                        if active { ACCENT_GLOW } else { TEXT_SECONDARY },
+                    );
+                }
+                HitTarget::ScreenshotBtn => {
+                    if is_hover {
+                        c.draw_rounded_rect(r.left as f32, r.top as f32, rw, rh, self.scale(7) as f32, BG_BTN_HOVER, None);
+                    }
+                    c.icon_camera(
+                        cx,
+                        cy,
+                        self.scale(13) as f32,
+                        if is_hover { ACCENT_GLOW } else { TEXT_SECONDARY },
+                    );
                 }
                 HitTarget::ExtensionsBtn => {
                     let ext_on = self.store.extensions.enabled_count();

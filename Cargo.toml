@@ -1,6 +1,6 @@
 [package]
 name = "crimson-browser"
-version = "1.0.0"
+version = "3.0.0"
 edition = "2021"
 description = "Crimson Browser - A full-featured Chromium-based web browser built in Rust without WebView2"
 authors = ["Crimson Browser"]
@@ -28,6 +28,7 @@ windows = { version = "0.61", features = [
     "Win32_Graphics_Dwm",
     "Win32_Networking_WinHttp",
     "Win32_Security_Cryptography",
+    "Win32_Storage_Xps",
     "Win32_System_LibraryLoader",
     "Win32_System_Com",
     "Win32_System_DataExchange",

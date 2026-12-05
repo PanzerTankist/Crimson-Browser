@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use url::Url;
 
 pub const APP_NAME: &str = "Crimson Browser";
-pub const APP_VERSION: &str = "1.0.0";
+pub const APP_VERSION: &str = "3.0.0";
 pub const CHROMIUM_VERSION: &str = "158";
 
 pub const URL_NEWTAB: &str = "crimson://newtab";
